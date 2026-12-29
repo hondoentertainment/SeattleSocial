@@ -1,35 +1,38 @@
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'seattlesocial-dev-secret-change-in-production';
+const DEV_SECRET = 'seattlesocial-local-development-only';
 
-function requireAuth(req, res, next) {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authentication required' });
+/** Anyone who knows the secret can sign in as anyone, so a live site must set its own. */
+function getSecret(env = process.env) {
+  const secret = env.JWT_SECRET;
+  if (env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret.startsWith('change-this'))) {
+    throw new Error('Set JWT_SECRET to a random value of at least 32 characters before running in production.');
   }
-  const token = header.slice(7);
+  return secret || DEV_SECRET;
+}
+
+function readUser(req) {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) return null;
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
+    const { id } = jwt.verify(header.slice(7), getSecret(), { algorithms: ['HS256'] });
+    return req.app.locals.db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null;
   } catch {
-    return res.status(401).json({ error: 'Invalid or expired token' });
+    return null;
   }
 }
 
-function optionalAuth(req, res, next) {
-  const header = req.headers.authorization;
-  if (header && header.startsWith('Bearer ')) {
-    try {
-      req.user = jwt.verify(header.slice(7), JWT_SECRET);
-    } catch {
-      // ignore invalid token for optional auth
-    }
-  }
+function requireAuth(req, res, next) {
+  req.user = readUser(req);
+  if (!req.user) return res.status(401).json({ error: 'Please sign in' });
   next();
 }
 
-function signToken(payload) {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: '30d' });
+function optionalAuth(req, _res, next) {
+  req.user = readUser(req);
+  next();
 }
 
-module.exports = { requireAuth, optionalAuth, signToken };
+const signToken = user => jwt.sign({ id: user.id }, getSecret(), { expiresIn: '30d' });
+
+module.exports = { requireAuth, optionalAuth, signToken, getSecret };

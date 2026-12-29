@@ -1,145 +1,70 @@
-# 🔥 SeattleSocial
+# SeattleSocial
 
-A social events discovery platform for Seattle - helping people find and attend the best events in the city.
+A site for finding public events around Seattle, saying you're going, and listing your own. One small Node server holds the accounts, events and sign-ups, and serves the website.
 
-## 🚀 Quick Start (3 Steps)
+## Run it
 
-### 1️⃣ Download/Clone this repository
-
-### 2️⃣ Run the start script:
-
-**Mac/Linux:**
-```bash
-./START.sh
-```
-
-**Windows:**
-```
-START.bat
-```
-
-### 3️⃣ Open your browser:
-```
-http://localhost:8000
-```
-
-That's it! 🎉
-
----
-
-## 📚 Documentation
-
-- **[DEPLOYMENT_INSTRUCTIONS.md](./DEPLOYMENT_INSTRUCTIONS.md)** - Full deployment guide with multiple options
-- **[SITE_PREVIEW.md](./SITE_PREVIEW.md)** - Visual guide showing all features
-- **[client/README.md](./client/README.md)** - Technical documentation
-
-## ✨ What's Included
-
-- ✅ Fully functional React website
-- ✅ 10 sample Seattle events
-- ✅ FOMO Index scoring system
-- ✅ Responsive design (mobile, tablet, desktop)
-- ✅ Event browsing and filtering
-- ✅ Event detail pages
-- ✅ Production-ready build in `client/dist/`
-
-## 🎯 Key Features
-
-### FOMO Index
-Real-time scoring shows event popularity with color-coded badges:
-- 🔥🔥🔥 Red (80-100): "Selling out fast!"
-- 🔥🔥 Orange (60-79): "High demand"
-- 🔥 Yellow (40-59): "Popular event"
-
-### Event Categories
-- 🎵 Music
-- 🍽️ Food & Drink
-- 🎨 Arts & Culture
-- ⚽ Sports & Fitness
-- 🤝 Networking
-- 🌙 Nightlife
-- 🤲 Community
-
-### Sample Events
-Browse real mock events like:
-- Indie Night at Neumos (Capitol Hill)
-- Pike Place Food Tour (Downtown)
-- Tech Startup Networking Mixer (Ballard)
-- Sunset Yoga at Kerry Park (Queen Anne)
-- And 6 more!
-
-## 🛠️ Tech Stack
-
-- **Frontend**: React 18 + TypeScript
-- **Styling**: Tailwind CSS
-- **Build**: Vite
-- **Routing**: React Router v6
-- **Icons**: Lucide React
-
-## 📱 Screenshots
-
-Open the site to see:
-- Beautiful hero section with search
-- Event cards with FOMO indicators
-- Detailed event pages
-- Responsive mobile design
-
-## 🎨 Customization
-
-All source code is in `client/src/`:
-- `data/mockEvents.ts` - Edit events
-- `components/` - Modify UI components
-- `pages/` - Update page layouts
-- `tailwind.config.js` - Change colors/theme
-
-## 🌐 Deploy to Cloud (Optional)
-
-Deploy for free to:
-- **Vercel**: `cd client && npx vercel --prod`
-- **Netlify**: `cd client && npx netlify-cli deploy --dir=dist --prod`
-- **GitHub Pages**: Enable in repository settings
-- **Cloudflare Pages**: Drag/drop `client/dist` folder
-
-## 📖 Based on PRD
-
-This implementation follows the comprehensive Product Requirements Document:
-- See `social-events-platform-prd (1).md` for full product vision
-- MVP features implemented
-- Ready for backend integration
-
-## 🔧 Development Mode
-
-For live editing with hot reload:
+You need Node 22.9 or later.
 
 ```bash
-cd client
-npm install
-npm run dev
+./START.sh          # Mac or Linux
+START.bat           # Windows
 ```
 
-Open: http://localhost:5173
+Open http://localhost:3001. The script installs, builds and starts everything. No keys or accounts are needed.
 
-## 📝 Next Steps
+## What it does
 
-To continue development:
-1. ✅ Frontend MVP (Complete!)
-2. ⏭️ Add backend API
-3. ⏭️ Implement user authentication
-4. ⏭️ Connect to database
-5. ⏭️ Add payment processing
-6. ⏭️ Implement real FOMO calculations
-7. ⏭️ Add social features (friend system)
-8. ⏭️ Deploy to production
+- **Discover**: search by word, category, neighborhood, date and price.
+- **Going**: say you're coming, for up to 10 spots, with a live count and a capacity limit. Events with a price are paid to the organizer. The site charges nothing.
+- **My events**: what you're going to, what you saved, and calendar files for both Apple and Google.
+- **List an event**: publish, edit, hide or delete your own events and see how many people are coming. Changes and cancellations show up in guests' notifications.
+- **FOMO score**: 0 to 100, from how full an event is (up to 75) and how soon it starts (up to 25). It appears only when someone has signed up and the event has a capacity.
 
-## 🤝 Support
+## Where events come from
 
-- Check documentation files for detailed guides
-- All code is commented and well-organized
-- Follows React/TypeScript best practices
+| Source | Label | Notes |
+|---|---|---|
+| Members | none | Added under "List an event" |
+| [City of Seattle permit data](https://data.seattle.gov/d/dm95-f8w5) | City of Seattle permit | Fetched every 6 hours. Price and sometimes start time aren't in the data, so the site says so |
+| Samples | Sample event | Invented, with dates that stay in the future. Off in production |
 
----
+## Work on it
 
-**Built for Seattle's social scene** 🌆
-**Your first event is always free** 🎁
+```bash
+npm run setup                  # once
+npm run dev --prefix api       # server on 3001, restarts on changes
+npm run dev --prefix client    # site on 5173, passes /api to the server
+npm test                       # server tests, lint, client tests
+npm run test:e2e               # browser tests against the real server
+```
 
-© 2026 SeattleSocial. All rights reserved.
+The first browser run needs `npx playwright install chromium` in `client/`.
+
+```
+api/app.js        builds the server      api/lib/     events, city data, dates, checks
+api/routes/       one file per area      api/db/      SQLite tables and upgrades
+client/src/pages/ one file per screen    client/src/utils/  dates, search, score, calendar
+```
+
+Event times are stored and shown as Seattle clock times, whatever time zone the server or visitor is in. Use the `dates` helpers rather than `new Date(event.startTime)`.
+
+## Put it online
+
+It needs a host that runs a server and keeps a disk, such as Render, Railway or Fly.io. A static host like GitHub Pages can't run it.
+
+```bash
+docker build -t seattlesocial .
+docker run -p 3001:3001 -v seattlesocial:/data -e JWT_SECRET=<at least 32 random characters> seattlesocial
+```
+
+Settings are listed in [api/.env.example](api/.env.example). In production the server refuses to start without a proper `JWT_SECRET`. Set `TRUST_PROXY=true` if the host puts a proxy in front. Back up the `/data` disk: it holds every account and event.
+
+## Not there yet
+
+- No email or push. Reminders appear on the Notifications page only.
+- No password reset and no email confirmation.
+- No review of new listings before they appear, and no way to report one.
+- Paid membership code exists but stays closed, because members would get nothing extra yet.
+
+The original product plan is in [social-events-platform-prd (1).md](<social-events-platform-prd (1).md>). Much of it isn't built.

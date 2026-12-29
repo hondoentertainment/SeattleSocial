@@ -20,10 +20,10 @@ export default {
           900: '#0c4a6e',
         },
         fomo: {
-          low: '#3b82f6',
+          low: '#1d4ed8',
           moderate: '#eab308',
-          high: '#f97316',
-          extreme: '#ef4444',
+          high: '#c2410c',
+          extreme: '#dc2626',
         }
       },
       fontFamily: {

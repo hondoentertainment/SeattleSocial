@@ -4,8 +4,9 @@
   "description": "SeattleSocial backend API",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "nodemon server.js"
+    "start": "node --env-file-if-exists=.env server.js",
+    "dev": "node --watch --env-file-if-exists=.env server.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -15,7 +16,11 @@
     "jsonwebtoken": "^9.0.2",
     "stripe": "^14.21.0"
   },
-  "devDependencies": {
-    "nodemon": "^3.0.2"
+  "private": true,
+  "engines": {
+    "node": ">=22.9"
+  },
+  "overrides": {
+    "qs": "^6.16.3"
   }
 }

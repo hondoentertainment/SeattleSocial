@@ -1,125 +1,57 @@
-import type { Event } from '../types';
-import { MapPin, Calendar, Users, Flame } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { Bookmark, Calendar, MapPin, Users } from 'lucide-react';
+import type { Event } from '../types';
+import { useApp } from '../context/AppContext';
+import { getCategory } from '../data/options';
+import { formatWhen, seattleNow } from '../utils/dates';
+import { priceText } from '../utils/price';
+import { getFomo, getFomoStyle, spotsLeft } from '../utils/fomoIndex';
+import EventImage from './EventImage';
 
-interface EventCardProps {
-  event: Event;
+const SOURCE: Record<Event['source'], string> = { member: '', city: 'City of Seattle permit', sample: 'Sample event' };
+
+export function SourceTag({ event }: { event: Event }) {
+  if (event.source === 'member') return null;
+  return (
+    <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${event.source === 'sample' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>
+      {SOURCE[event.source]}
+    </span>
+  );
 }
 
-export default function EventCard({ event }: EventCardProps) {
-  const getFOMOBadgeClass = (score: number) => {
-    if (score >= 80) return 'fomo-badge-extreme';
-    if (score >= 60) return 'fomo-badge-high';
-    if (score >= 40) return 'fomo-badge-moderate';
-    return 'fomo-badge-low';
-  };
+export function FomoBadge({ event }: { event: Event }) {
+  const fomo = getFomo(event, seattleNow());
+  if (!fomo) return null;
+  const { label, badge, flames } = getFomoStyle(fomo.score);
+  return <span className={badge} title={`FOMO score ${fomo.score} of 100`}>{flames} {label}</span>;
+}
 
-  const getFOMOLabel = (score: number) => {
-    if (score >= 80) return 'Selling out fast!';
-    if (score >= 60) return 'High demand';
-    if (score >= 40) return 'Popular event';
-    return 'Rising interest';
-  };
-
-  const getFlameCount = (score: number) => {
-    if (score >= 80) return 3;
-    if (score >= 60) return 2;
-    if (score >= 40) return 1;
-    return 0;
-  };
-
-  const formatDate = (dateString: string) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString('en-US', {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit'
-    });
-  };
-
-  const flames = Array(getFlameCount(event.fomoScore)).fill('🔥').join('');
-  const percentageSold = Math.round((event.ticketsSold / event.capacity) * 100);
-
+export default function EventCard({ event }: { event: Event }) {
+  const { savedIds } = useApp();
+  const left = spotsLeft(event);
   return (
-    <Link to={`/events/${event.id}`}>
-      <div className="card hover:scale-[1.02] transition-transform duration-300">
-        {/* Image */}
-        <div className="relative h-48 bg-gray-200">
-          <img
-            src={event.imageUrl}
-            alt={event.title}
-            className="w-full h-full object-cover"
-          />
-          {/* FOMO Badge */}
-          <div className="absolute top-3 right-3">
-            <div className={getFOMOBadgeClass(event.fomoScore)}>
-              {flames} {event.fomoScore}
-            </div>
-          </div>
-          {/* Category Badge */}
-          <div className="absolute bottom-3 left-3">
-            <span className="bg-black bg-opacity-70 text-white px-3 py-1 rounded-full text-sm font-medium">
-              {event.category.replace('-', ' & ')}
-            </span>
-          </div>
-        </div>
-
-        {/* Content */}
-        <div className="p-5">
-          <h3 className="text-xl font-bold text-gray-900 mb-2 line-clamp-2">
-            {event.title}
-          </h3>
-
-          {/* FOMO Message */}
-          <div className="flex items-center space-x-2 mb-3">
-            <Flame className="w-4 h-4 text-red-500" />
-            <span className="text-sm font-semibold text-red-600">
-              {getFOMOLabel(event.fomoScore)} - {percentageSold}% sold
-            </span>
-          </div>
-
-          <p className="text-gray-600 text-sm mb-4 line-clamp-2">
-            {event.description}
-          </p>
-
-          {/* Event Details */}
-          <div className="space-y-2 text-sm text-gray-600">
-            <div className="flex items-center space-x-2">
-              <Calendar className="w-4 h-4" />
-              <span>{formatDate(event.startTime)}</span>
-            </div>
-            <div className="flex items-center space-x-2">
-              <MapPin className="w-4 h-4" />
-              <span>{event.venue.name} • {event.venue.neighborhood}</span>
-            </div>
-            <div className="flex items-center space-x-2">
-              <Users className="w-4 h-4" />
-              <span>
-                {event.attendees} going
-                {event.friendsGoing > 0 && (
-                  <span className="font-semibold text-primary-600 ml-1">
-                    • {event.friendsGoing} friends going
-                  </span>
-                )}
-              </span>
-            </div>
-          </div>
-
-          {/* Price & Action */}
-          <div className="flex items-center justify-between mt-5 pt-4 border-t border-gray-200">
-            <div>
-              {event.price === 0 ? (
-                <span className="text-2xl font-bold text-green-600">FREE</span>
-              ) : (
-                <span className="text-2xl font-bold text-gray-900">${event.price}</span>
-              )}
-            </div>
-            <button className="btn-primary text-sm py-2">
-              View Details
-            </button>
-          </div>
+    <Link to={`/events/${event.id}`} className="card flex flex-col focus:outline-none focus-visible:ring-4 focus-visible:ring-primary-400">
+      <div className="relative">
+        <EventImage event={event} className="w-full h-40" />
+        <div className="absolute top-3 right-3"><FomoBadge event={event} /></div>
+        <span className="absolute bottom-3 left-3 bg-black/70 text-white px-3 py-1 rounded-full text-sm font-medium">{getCategory(event.category).label}</span>
+      </div>
+      <div className="p-5 flex flex-col flex-1">
+        <h3 className="text-xl font-bold text-gray-900 mb-2 line-clamp-2">{event.title}</h3>
+        <p className="text-gray-600 text-sm mb-4 line-clamp-2">{event.description}</p>
+        <ul className="space-y-2 text-sm text-gray-700">
+          <li className="flex gap-2"><Calendar className="w-4 h-4 mt-0.5 shrink-0" aria-hidden />{formatWhen(event)}</li>
+          <li className="flex gap-2"><MapPin className="w-4 h-4 mt-0.5 shrink-0" aria-hidden />{event.venue.name}, {event.venue.neighborhood}</li>
+          {event.going > 0 && (
+            <li className="flex gap-2"><Users className="w-4 h-4 mt-0.5 shrink-0" aria-hidden />{event.going} going{left !== null && `, ${left} ${left === 1 ? 'spot' : 'spots'} left`}</li>
+          )}
+        </ul>
+        <div className="flex items-center justify-between gap-2 mt-auto pt-4">
+          <span className={`text-xl font-bold ${event.price === 0 ? 'text-green-700' : 'text-gray-900'} ${event.price === null ? '!text-base !font-semibold' : ''}`}>{priceText(event.price)}</span>
+          <span className="flex items-center gap-2">
+            {savedIds.has(event.id) && <Bookmark className="w-5 h-5 fill-primary-600 text-primary-600" aria-label="Saved" />}
+            <SourceTag event={event} />
+          </span>
         </div>
       </div>
     </Link>

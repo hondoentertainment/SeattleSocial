@@ -2,21 +2,20 @@ const Database = require('better-sqlite3');
 const path = require('path');
 const fs = require('fs');
 
-const DB_PATH = path.join(__dirname, 'seattlesocial.db');
+const DEFAULT_PATH = path.join(__dirname, 'seattlesocial.db');
 
-let db;
-
-function getDb() {
-  if (!db) {
-    db = new Database(DB_PATH);
-    db.pragma('journal_mode = WAL');
-    db.pragma('foreign_keys = ON');
-    initSchema();
-  }
+/** Opens the database, creating or upgrading its tables. Pass ':memory:' for a throwaway one. */
+function openDb(file = process.env.DB_PATH || DEFAULT_PATH) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+  const db = new Database(file);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  createTables(db);
+  upgrade(db);
   return db;
 }
 
-function initSchema() {
+function createTables(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,7 +46,7 @@ function initSchema() {
       start_time TEXT NOT NULL,
       end_time TEXT NOT NULL,
       category TEXT NOT NULL,
-      price REAL DEFAULT 0,
+      price REAL,
       capacity INTEGER DEFAULT 100,
       tickets_sold INTEGER DEFAULT 0,
       fomo_score INTEGER DEFAULT 50,
@@ -56,6 +55,9 @@ function initSchema() {
       tags TEXT DEFAULT '[]',
       attendees INTEGER DEFAULT 0,
       is_published INTEGER DEFAULT 1,
+      source TEXT NOT NULL DEFAULT 'member',
+      url TEXT DEFAULT '',
+      all_day INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -105,34 +107,28 @@ function initSchema() {
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
   `);
-
-  seedEvents();
 }
 
-function seedEvents() {
-  const count = db.prepare('SELECT COUNT(*) as c FROM events').get();
-  if (count.c > 0) return;
-
-  const events = require('./seedEvents');
-  const insert = db.prepare(`
-    INSERT OR IGNORE INTO events (
-      id, title, description, organizer_id, organizer_name,
-      venue_id, venue_name, venue_address, venue_neighborhood, venue_lat, venue_lng,
-      start_time, end_time, category, price, capacity, tickets_sold,
-      fomo_score, image_url, tags, attendees
-    ) VALUES (
-      @id, @title, @description, @organizerId, @organizerName,
-      @venueId, @venueName, @venueAddress, @venueNeighborhood, @venueLat, @venueLng,
-      @startTime, @endTime, @category, @price, @capacity, @ticketsSold,
-      @fomoScore, @imageUrl, @tags, @attendees
-    )
-  `);
-
-  const insertMany = db.transaction((evts) => {
-    for (const e of evts) insert.run(e);
-  });
-
-  insertMany(events);
+/** Brings a database from the first version up to date. Accounts and members' own events are kept. */
+function upgrade(db) {
+  const columns = db.prepare('PRAGMA table_info(events)').all().map(c => c.name);
+  if (columns.includes('source')) return;
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'member';
+      ALTER TABLE events ADD COLUMN url TEXT DEFAULT '';
+      ALTER TABLE events ADD COLUMN all_day INTEGER DEFAULT 0;
+    `);
+    // The first version shipped invented events (organizers org1, org2...) at real venues, with invented ticket sales.
+    const old = "SELECT id FROM events WHERE organizer_id GLOB 'org[0-9]*'";
+    db.exec(`
+      DELETE FROM rsvps WHERE event_id IN (${old});
+      DELETE FROM saved_events WHERE event_id IN (${old});
+      UPDATE notifications SET event_id = NULL WHERE event_id IN (${old});
+      DELETE FROM events WHERE organizer_id GLOB 'org[0-9]*';
+      UPDATE events SET start_time = substr(start_time, 1, 16), end_time = substr(end_time, 1, 16);
+    `);
+  })();
 }
 
-module.exports = { getDb };
+module.exports = { openDb };

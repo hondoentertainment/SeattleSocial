@@ -1,69 +1,26 @@
 import type { Event } from '../types';
+import { addDays } from './dates';
 
-export interface FOMOBreakdown {
-  fillRate: number;
-  timePressure: number;
-  socialProof: number;
-  friendFactor: number;
-  total: number;
+/**
+ * How likely you are to miss out, 0 to 100, from two things the site really knows: how full the event
+ * is (up to 75) and how soon it starts (up to 25). Returns null when there is nothing to measure:
+ * no capacity was given, or nobody has signed up yet.
+ */
+export function getFomo(event: Event, now: string): { score: number; fill: number; soon: number } | null {
+  if (event.capacity <= 0 || event.going <= 0) return null;
+  const fill = Math.round(Math.min(1, event.going / event.capacity) * 75);
+  const soon = event.startTime <= now ? 0
+    : event.startTime <= addDays(now, 1) ? 25
+    : event.startTime <= addDays(now, 3) ? 18
+    : event.startTime <= addDays(now, 7) ? 10 : 5;
+  return { score: fill + soon, fill, soon };
 }
 
-export function calculateFOMOScore(event: Event): FOMOBreakdown {
-  // Fill rate: how full is the event (0-40 points)
-  const fillRate = Math.min(40, Math.round((event.ticketsSold / event.capacity) * 40));
+export const spotsLeft = (event: Event) => (event.capacity > 0 ? Math.max(0, event.capacity - event.going) : null);
 
-  // Time pressure: urgency based on hours until event (0-25 points)
-  const hoursUntil = (new Date(event.startTime).getTime() - Date.now()) / 3600000;
-  let timePressure = 0;
-  if (hoursUntil <= 0) {
-    timePressure = 0; // already started
-  } else if (hoursUntil <= 24) {
-    timePressure = 25; // within 24 hours — maximum urgency
-  } else if (hoursUntil <= 72) {
-    timePressure = 18; // within 3 days
-  } else if (hoursUntil <= 168) {
-    timePressure = 10; // within a week
-  } else {
-    timePressure = 5;
-  }
-
-  // Social proof: attendee count relative to venue capacity (0-20 points)
-  const socialProof = Math.min(20, Math.round((event.attendees / Math.max(event.capacity, 1)) * 20));
-
-  // Friend factor: known friends going (0-15 points)
-  const friendFactor = Math.min(15, event.friendsGoing * 3);
-
-  const total = Math.min(100, fillRate + timePressure + socialProof + friendFactor);
-
-  return { fillRate, timePressure, socialProof, friendFactor, total };
-}
-
-export function getFOMOLabel(score: number): string {
-  if (score >= 90) return 'Selling out NOW';
-  if (score >= 80) return 'Selling out fast!';
-  if (score >= 65) return 'High demand — book soon';
-  if (score >= 50) return 'Popular event';
-  if (score >= 35) return 'Growing interest';
-  return 'Just announced';
-}
-
-export function getFOMOColor(score: number): string {
-  if (score >= 80) return 'bg-red-500';
-  if (score >= 65) return 'bg-orange-500';
-  if (score >= 50) return 'bg-yellow-500';
-  return 'bg-blue-500';
-}
-
-export function getFOMOBadgeClass(score: number): string {
-  if (score >= 80) return 'fomo-badge-extreme';
-  if (score >= 65) return 'fomo-badge-high';
-  if (score >= 50) return 'fomo-badge-moderate';
-  return 'fomo-badge-low';
-}
-
-export function getFlameCount(score: number): number {
-  if (score >= 80) return 3;
-  if (score >= 65) return 2;
-  if (score >= 50) return 1;
-  return 0;
+export function getFomoStyle(score: number): { label: string; badge: string; flames: string } {
+  if (score >= 80) return { label: 'Almost full', badge: 'fomo-badge-extreme', flames: '🔥🔥🔥' };
+  if (score >= 60) return { label: 'Filling up', badge: 'fomo-badge-high', flames: '🔥🔥' };
+  if (score >= 40) return { label: 'Popular', badge: 'fomo-badge-moderate', flames: '🔥' };
+  return { label: 'Plenty of room', badge: 'fomo-badge-low', flames: '' };
 }

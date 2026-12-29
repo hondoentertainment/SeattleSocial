@@ -1,72 +1,75 @@
 const express = require('express');
-const { getDb } = require('../db');
 const { requireAuth } = require('../middleware/auth');
+const { toEvent } = require('../lib/eventStore');
+const { publicUser } = require('../lib/users');
+const { CATEGORIES } = require('../lib/constants');
+const { seattleNow, addDays, formatDay } = require('../lib/dates');
 
 const router = express.Router();
+router.use(requireAuth);
 
-router.get('/saved', requireAuth, (req, res) => {
-  const db = getDb();
-  const rows = db.prepare(`
-    SELECT e.* FROM saved_events se
-    JOIN events e ON se.event_id = e.id
-    WHERE se.user_id = ?
-    ORDER BY se.created_at DESC
+router.get('/saved', (req, res) => {
+  const rows = req.app.locals.db.prepare(`
+    SELECT e.* FROM saved_events s JOIN events e ON e.id = s.event_id
+    WHERE s.user_id = ? AND e.is_published = 1 ORDER BY e.start_time
   `).all(req.user.id);
-
-  const events = rows.map(row => ({
-    id: row.id, title: row.title, startTime: row.start_time, endTime: row.end_time,
-    imageUrl: row.image_url, venueName: row.venue_name, venueNeighborhood: row.venue_neighborhood,
-    category: row.category, price: row.price, fomoScore: row.fomo_score
-  }));
-
-  res.json({ savedEvents: events });
+  res.json({ events: rows.map(toEvent) });
 });
 
-router.post('/saved/:eventId', requireAuth, (req, res) => {
-  const db = getDb();
-  const event = db.prepare('SELECT id FROM events WHERE id = ?').get(req.params.eventId);
-  if (!event) return res.status(404).json({ error: 'Event not found' });
-
-  try {
-    db.prepare('INSERT INTO saved_events (user_id, event_id) VALUES (?, ?)').run(req.user.id, req.params.eventId);
-    res.status(201).json({ saved: true });
-  } catch {
-    res.status(409).json({ error: 'Event already saved' });
+router.put('/saved/:eventId', (req, res) => {
+  const { db } = req.app.locals;
+  if (!db.prepare('SELECT 1 FROM events WHERE id = ? AND is_published = 1').get(req.params.eventId)) {
+    return res.status(404).json({ error: 'Event not found' });
   }
+  db.prepare('INSERT OR IGNORE INTO saved_events (user_id, event_id) VALUES (?, ?)').run(req.user.id, req.params.eventId);
+  res.json({ saved: true });
 });
 
-router.delete('/saved/:eventId', requireAuth, (req, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM saved_events WHERE user_id = ? AND event_id = ?').run(req.user.id, req.params.eventId);
+router.delete('/saved/:eventId', (req, res) => {
+  req.app.locals.db.prepare('DELETE FROM saved_events WHERE user_id = ? AND event_id = ?').run(req.user.id, req.params.eventId);
   res.json({ saved: false });
 });
 
-router.get('/notifications', requireAuth, (req, res) => {
-  const db = getDb();
-  const notifications = db.prepare(
-    'SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50'
-  ).all(req.user.id);
-  res.json({ notifications });
+/** Reminders are written when someone looks, for events that start within a day. There is no email or push. */
+function addReminders(db, userId) {
+  const now = seattleNow();
+  const due = db.prepare(`
+    SELECT e.* FROM rsvps r JOIN events e ON e.id = r.event_id
+    WHERE r.user_id = ? AND e.start_time > ? AND e.start_time <= ?
+      AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id = r.user_id AND n.event_id = e.id AND n.type = 'event_reminder')
+  `).all(userId, now, addDays(now, 1));
+  const insert = db.prepare("INSERT INTO notifications (user_id, type, title, message, event_id) VALUES (?, 'event_reminder', ?, ?, ?)");
+  for (const e of due) insert.run(userId, 'Coming up', `${e.title} is ${formatDay(e.start_time)} at ${e.venue_name}`, e.id);
+}
+
+router.get('/notifications', (req, res) => {
+  const { db } = req.app.locals;
+  addReminders(db, req.user.id);
+  const rows = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50').all(req.user.id);
+  res.json({
+    notifications: rows.map(n => ({
+      id: n.id, type: n.type, title: n.title, message: n.message, eventId: n.event_id || undefined,
+      isRead: Boolean(n.is_read), createdAt: `${n.created_at.replace(' ', 'T')}Z`
+    }))
+  });
 });
 
-router.post('/notifications/read', requireAuth, (req, res) => {
-  const db = getDb();
-  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id);
-  res.json({ message: 'Notifications marked as read' });
+router.post('/notifications/read', (req, res) => {
+  req.app.locals.db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id);
+  res.json({ read: true });
 });
 
-router.put('/profile', requireAuth, (req, res) => {
+router.put('/profile', (req, res) => {
+  const { db } = req.app.locals;
   const { name, neighborhood, bio, interests } = req.body;
-  const db = getDb();
-  db.prepare(
-    'UPDATE users SET name = COALESCE(?, name), neighborhood = COALESCE(?, neighborhood), bio = COALESCE(?, bio), interests = COALESCE(?, interests) WHERE id = ?'
-  ).run(name, neighborhood, bio, interests ? JSON.stringify(interests) : null, req.user.id);
-
-  const user = db.prepare(
-    'SELECT id, name, email, neighborhood, bio, profile_photo, membership_tier, events_attended, interests FROM users WHERE id = ?'
-  ).get(req.user.id);
-  user.interests = JSON.parse(user.interests || '[]');
-  res.json({ user });
+  const clean = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : null);
+  if (name !== undefined && !clean(name, 80)) return res.status(400).json({ error: 'Name cannot be empty' });
+  const picked = Array.isArray(interests) ? JSON.stringify(CATEGORIES.filter(c => interests.includes(c))) : null;
+  db.prepare(`
+    UPDATE users SET name = COALESCE(?, name), neighborhood = COALESCE(?, neighborhood),
+      bio = COALESCE(?, bio), interests = COALESCE(?, interests) WHERE id = ?
+  `).run(clean(name, 80), clean(neighborhood, 60), clean(bio, 500), picked, req.user.id);
+  res.json({ user: publicUser(db, db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id)) });
 });
 
 module.exports = router;

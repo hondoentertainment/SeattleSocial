@@ -1,165 +1,127 @@
-import { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { api } from '../utils/api';
-import type { AppUser, RSVP, Notification } from '../utils/api';
+import { api, ApiError, errorText, getToken, setToken } from '../utils/api';
+import type { AppUser, Event, Notification, RSVP } from '../types';
 
-interface AppState {
-  user: AppUser | null;
-  token: string | null;
-  rsvpEventIds: Set<string>;
-  savedEventIds: Set<string>;
-  notifications: Notification[];
-  unreadCount: number;
-  searchQuery: string;
-  isAuthLoading: boolean;
+const SAVED_KEY = 'ss_saved';
+
+/** Events saved in this browser before signing in. */
+function readLocalSaved(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(SAVED_KEY) ?? '[]');
+    return Array.isArray(value) ? value.filter(id => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
-interface AppActions {
-  login: (token: string, user: AppUser) => void;
-  logout: () => void;
-  refreshUser: () => Promise<void>;
-  setSearchQuery: (q: string) => void;
-  rsvpToEvent: (eventId: string, ticketCount?: number) => Promise<{ isFirstEvent: boolean; totalPaid: number }>;
-  cancelRsvp: (eventId: string) => Promise<void>;
-  saveEvent: (eventId: string) => Promise<void>;
-  unsaveEvent: (eventId: string) => Promise<void>;
-  markNotificationsRead: () => Promise<void>;
-  refreshRsvps: () => Promise<void>;
-}
-
-const AppContext = createContext<(AppState & AppActions) | null>(null);
-
-export function AppProvider({ children }: { children: ReactNode }) {
+function useAppState() {
   const [user, setUser] = useState<AppUser | null>(null);
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('ss_token'));
-  const [rsvpEventIds, setRsvpEventIds] = useState<Set<string>>(new Set());
-  const [savedEventIds, setSavedEventIds] = useState<Set<string>>(
-    () => new Set(JSON.parse(localStorage.getItem('ss_saved') || '[]'))
-  );
+  const [isAuthLoading, setAuthLoading] = useState(() => Boolean(getToken()));
+  const [events, setEvents] = useState<Event[]>([]);
+  const [eventsState, setEventsState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [eventsError, setEventsError] = useState('');
+  const [rsvps, setRsvps] = useState<RSVP[]>([]);
+  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set(readLocalSaved()));
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isAuthLoading, setIsAuthLoading] = useState(Boolean(token));
 
-  const login = useCallback((newToken: string, newUser: AppUser) => {
-    localStorage.setItem('ss_token', newToken);
-    setToken(newToken);
-    setUser(newUser);
-  }, []);
+  const refreshEvents = useCallback(() => api.events().then(({ events: list }) => {
+    setEvents(list);
+    setEventsState('ready');
+  }, err => {
+    setEventsError(errorText(err));
+    setEventsState('error');
+  }), []);
+
+  const refreshNotifications = useCallback(() => api.notifications().then(r => setNotifications(r.notifications)), []);
 
   const logout = useCallback(() => {
-    localStorage.removeItem('ss_token');
     setToken(null);
     setUser(null);
-    setRsvpEventIds(new Set());
+    setRsvps([]);
     setNotifications([]);
+    setSavedIds(new Set());
   }, []);
 
-  const refreshUser = useCallback(async () => {
-    if (!localStorage.getItem('ss_token')) return;
-    try {
-      const { user: u } = await api.auth.me();
-      setUser(u);
-    } catch {
-      logout();
-    }
-  }, [logout]);
-
-  const refreshRsvps = useCallback(async () => {
-    if (!localStorage.getItem('ss_token')) return;
-    try {
-      const { rsvps } = await api.rsvps.list();
-      setRsvpEventIds(new Set(rsvps.map((r: RSVP) => r.eventId)));
-    } catch {
-      // not authenticated yet
-    }
+  /** Loads everything that belongs to the signed-in member, and moves events saved in this browser to the account. */
+  const loadAccount = useCallback(async (known?: AppUser) => {
+    const local = readLocalSaved();
+    await Promise.all(local.map(id => api.save(id).catch(() => null))); // an event may be gone by now
+    localStorage.removeItem(SAVED_KEY);
+    const [me, mine, saved, notes] = await Promise.all([
+      known ? { user: known } : api.me(), api.rsvps(), api.saved(), api.notifications(),
+    ]);
+    setRsvps(mine.rsvps);
+    setSavedIds(new Set(saved.events.map(e => e.id)));
+    setNotifications(notes.notifications);
+    setUser(me.user);
   }, []);
 
-  // Bootstrap auth on mount
+  useEffect(() => { void refreshEvents(); }, [refreshEvents]);
+
   useEffect(() => {
-    if (!token) { setIsAuthLoading(false); return; }
-    (async () => {
-      try {
-        const [{ user: u }, { rsvps }, { savedEvents }, { notifications: notifs }] = await Promise.all([
-          api.auth.me(),
-          api.rsvps.list(),
-          api.users.saved(),
-          api.users.notifications()
-        ]);
-        setUser(u);
-        setRsvpEventIds(new Set(rsvps.map((r: RSVP) => r.eventId)));
-        setSavedEventIds(new Set(savedEvents.map(e => e.id)));
-        setNotifications(notifs);
-      } catch {
-        logout();
-      } finally {
-        setIsAuthLoading(false);
-      }
-    })();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!getToken()) return;
+    api.me()
+      .then(({ user: me }) => loadAccount(me))
+      // Only forget the sign-in when the server refuses it, not when the connection drops.
+      .catch(err => { if (err instanceof ApiError && err.status === 401) logout(); })
+      .finally(() => setAuthLoading(false));
+  }, [loadAccount, logout]);
 
-  const rsvpToEvent = useCallback(async (eventId: string, ticketCount = 1) => {
-    const result = await api.rsvps.create(eventId, ticketCount);
-    setRsvpEventIds(prev => new Set([...prev, eventId]));
-    if (user) setUser(u => u ? { ...u, events_attended: u.events_attended + 1 } : u);
-    const notif: Notification = {
-      id: Date.now(), type: 'rsvp_confirmed',
-      title: 'RSVP Confirmed!', message: `You're going to the event on ${new Date(Date.now() + 86400000).toLocaleDateString()}`,
-      is_read: 0, created_at: new Date().toISOString()
-    };
-    setNotifications(prev => [notif, ...prev]);
-    return { isFirstEvent: result.isFirstEvent, totalPaid: result.totalPaid };
-  }, [user]);
+  const login = useCallback(async (session: { token: string; user: AppUser }) => {
+    setToken(session.token);
+    await loadAccount(session.user);
+  }, [loadAccount]);
 
-  const cancelRsvp = useCallback(async (eventId: string) => {
-    await api.rsvps.cancel(eventId);
-    setRsvpEventIds(prev => { const s = new Set(prev); s.delete(eventId); return s; });
-  }, []);
+  const changeGoing = (eventId: string, by: number) =>
+    setEvents(all => all.map(e => (e.id === eventId ? { ...e, going: Math.max(0, e.going + by) } : e)));
 
-  const saveEvent = useCallback(async (eventId: string) => {
-    if (!user) {
-      // persist locally if not logged in
-      const updated = new Set([...savedEventIds, eventId]);
-      setSavedEventIds(updated);
-      localStorage.setItem('ss_saved', JSON.stringify([...updated]));
-      return;
-    }
-    await api.users.save(eventId);
-    setSavedEventIds(prev => new Set([...prev, eventId]));
-  }, [user, savedEventIds]);
+  const join = useCallback(async (eventId: string, spots: number) => {
+    const { rsvp } = await api.join(eventId, spots);
+    setRsvps(all => [...all, rsvp]);
+    changeGoing(eventId, spots);
+    void refreshNotifications().catch(() => {});
+    return rsvp;
+  }, [refreshNotifications]);
 
-  const unsaveEvent = useCallback(async (eventId: string) => {
-    if (!user) {
-      const updated = new Set(savedEventIds);
-      updated.delete(eventId);
-      setSavedEventIds(updated);
-      localStorage.setItem('ss_saved', JSON.stringify([...updated]));
-      return;
-    }
-    await api.users.unsave(eventId);
-    setSavedEventIds(prev => { const s = new Set(prev); s.delete(eventId); return s; });
-  }, [user, savedEventIds]);
+  const leave = useCallback(async (eventId: string) => {
+    await api.leave(eventId);
+    const spots = rsvps.find(r => r.eventId === eventId)?.spots ?? 0;
+    setRsvps(all => all.filter(r => r.eventId !== eventId));
+    changeGoing(eventId, -spots);
+  }, [rsvps]);
+
+  const toggleSaved = useCallback(async (eventId: string) => {
+    const next = new Set(savedIds);
+    const saving = !next.delete(eventId);
+    if (saving) next.add(eventId);
+    if (user) await (saving ? api.save(eventId) : api.unsave(eventId));
+    else localStorage.setItem(SAVED_KEY, JSON.stringify([...next]));
+    setSavedIds(next);
+  }, [savedIds, user]);
 
   const markNotificationsRead = useCallback(async () => {
-    if (user) await api.users.markRead();
-    setNotifications(prev => prev.map(n => ({ ...n, is_read: 1 })));
-  }, [user]);
+    await api.markRead();
+    setNotifications(all => all.map(n => ({ ...n, isRead: true })));
+  }, []);
 
-  const unreadCount = notifications.filter(n => !n.is_read).length;
-
-  return (
-    <AppContext.Provider value={{
-      user, token, rsvpEventIds, savedEventIds, notifications, unreadCount,
-      searchQuery, isAuthLoading,
-      login, logout, refreshUser, setSearchQuery,
-      rsvpToEvent, cancelRsvp, saveEvent, unsaveEvent, markNotificationsRead, refreshRsvps
-    }}>
-      {children}
-    </AppContext.Provider>
-  );
+  return {
+    user, setUser, isAuthLoading, events, eventsState, eventsError, rsvps, savedIds, notifications, searchQuery,
+    unreadCount: notifications.filter(n => !n.isRead).length,
+    setSearchQuery, refreshEvents, refreshNotifications, login, logout, join, leave, toggleSaved, markNotificationsRead,
+  };
 }
 
+const AppContext = createContext<ReturnType<typeof useAppState> | null>(null);
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  return <AppContext.Provider value={useAppState()}>{children}</AppContext.Provider>;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
 export function useApp() {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error('useApp must be used within AppProvider');
-  return ctx;
+  const value = useContext(AppContext);
+  if (!value) throw new Error('useApp must be used within AppProvider');
+  return value;
 }
