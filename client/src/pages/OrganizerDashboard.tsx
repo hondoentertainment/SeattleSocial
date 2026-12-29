@@ -1,378 +1,143 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Edit2, Trash2, BarChart2, Users, DollarSign, Calendar, Eye, EyeOff } from 'lucide-react';
+import { Edit2, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import MembersOnly from '../components/MembersOnly';
+import Modal from '../components/Modal';
+import { Empty, ErrorNote, Field, Spinner } from '../components/ui';
 import { useApp } from '../context/AppContext';
-import { api } from '../utils/api';
-import type { OrganizerEvent, OrganizerStats, CreateEventPayload } from '../utils/api';
-import AuthModal from '../components/AuthModal';
-import type { EventCategory } from '../types';
+import { CATEGORIES, NEIGHBORHOODS } from '../data/options';
+import type { Event, EventCategory, EventForm, OrganizerStats } from '../types';
+import { api, errorText } from '../utils/api';
+import { formatWhen, seattleNow } from '../utils/dates';
 
-const CATEGORIES: { id: EventCategory; label: string }[] = [
-  { id: 'music', label: 'Music' },
-  { id: 'food-drink', label: 'Food & Drink' },
-  { id: 'arts-culture', label: 'Arts & Culture' },
-  { id: 'sports-fitness', label: 'Sports & Fitness' },
-  { id: 'networking', label: 'Networking' },
-  { id: 'nightlife', label: 'Nightlife' },
-  { id: 'learning', label: 'Learning' },
-  { id: 'community', label: 'Community' },
-];
-
-const NEIGHBORHOODS = [
-  'Ballard', 'Belltown', 'Capitol Hill', 'Downtown', 'Eastlake',
-  'Fremont', 'Georgetown', 'Pioneer Square', 'Queen Anne',
-  'Rainier Beach', 'SODO', 'South Lake Union', 'University District'
-];
-
-const EMPTY_FORM: CreateEventPayload = {
+const NEW_EVENT: EventForm = {
   title: '', description: '', venueName: '', venueAddress: '', venueNeighborhood: 'Capitol Hill',
-  startTime: '', endTime: '', category: 'music', price: 0, capacity: 100, imageUrl: '', tags: []
+  startTime: '', endTime: '', category: 'music', price: 0, capacity: 50, imageUrl: '', tags: [],
 };
 
-export default function OrganizerDashboard() {
-  const { user } = useApp();
-  const [events, setEvents] = useState<OrganizerEvent[]>([]);
-  const [stats, setStats] = useState<OrganizerStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [showAuth, setShowAuth] = useState(false);
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState<CreateEventPayload>(EMPTY_FORM);
-  const [submitting, setSubmitting] = useState(false);
+const toForm = (e: Event): EventForm => ({
+  title: e.title, description: e.description, venueName: e.venue.name, venueAddress: e.venue.address, venueNeighborhood: e.venue.neighborhood,
+  startTime: e.startTime, endTime: e.endTime, category: e.category, price: e.price ?? 0, capacity: e.capacity, imageUrl: e.imageUrl, tags: e.tags,
+});
+
+function EventEditor({ event, onClose, onSaved }: { event: Event | null; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState(event ? toForm(event) : NEW_EVENT);
+  const [tags, setTags] = useState(form.tags.join(', '));
   const [error, setError] = useState('');
-  const [tagsInput, setTagsInput] = useState('');
+  const [saving, setSaving] = useState(false);
+  const set = (change: Partial<EventForm>) => setForm(f => ({ ...f, ...change }));
+  const bind = (field: 'title' | 'description' | 'venueName' | 'venueAddress' | 'venueNeighborhood' | 'startTime' | 'endTime' | 'imageUrl') => ({
+    className: 'input', value: form[field], onChange: (e: { target: { value: string } }) => set({ [field]: e.target.value }),
+  });
 
-  useEffect(() => {
-    if (!user) { setLoading(false); return; }
-    Promise.all([api.organizer.events(), api.organizer.stats()])
-      .then(([{ events: e }, { stats: s }]) => { setEvents(e); setStats(s); })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [user]);
-
-  const openCreate = () => {
-    setForm(EMPTY_FORM);
-    setTagsInput('');
-    setEditingId(null);
-    setError('');
-    setShowForm(true);
-  };
-
-  const openEdit = (event: OrganizerEvent) => {
-    setForm({
-      title: event.title, description: '', venueName: '', venueAddress: '', venueNeighborhood: 'Capitol Hill',
-      startTime: event.startTime, endTime: '', category: event.category as EventCategory,
-      price: event.price, capacity: event.capacity, imageUrl: event.imageUrl, tags: []
-    });
-    setTagsInput('');
-    setEditingId(event.id);
-    setError('');
-    setShowForm(true);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    setSubmitting(true);
+    setSaving(true);
     try {
-      const payload = { ...form, tags: tagsInput.split(',').map(t => t.trim()).filter(Boolean) };
-      if (editingId) {
-        const { event } = await api.organizer.update(editingId, payload);
-        setEvents(prev => prev.map(ev => ev.id === editingId ? event as unknown as OrganizerEvent : ev));
-      } else {
-        const { event } = await api.organizer.create(payload);
-        setEvents(prev => [event, ...prev]);
-        if (stats) setStats(s => s ? { ...s, totalEvents: s.totalEvents + 1 } : s);
-      }
-      setShowForm(false);
+      const body = { ...form, tags: tags.split(',').map(t => t.trim()).filter(Boolean) };
+      await (event ? api.organizer.update(event.id, body) : api.organizer.create(body));
+      onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save event');
-    } finally {
-      setSubmitting(false);
+      setError(errorText(err));
+      setSaving(false);
     }
   };
-
-  const handleDelete = async (id: string) => {
-    if (!confirm('Delete this event? This cannot be undone.')) return;
-    try {
-      await api.organizer.delete(id);
-      setEvents(prev => prev.filter(e => e.id !== id));
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete');
-    }
-  };
-
-  const handleTogglePublish = async (event: OrganizerEvent) => {
-    try {
-      await api.organizer.update(event.id, { isPublished: !event.isPublished });
-      setEvents(prev => prev.map(e => e.id === event.id ? { ...e, isPublished: !e.isPublished } : e));
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update');
-    }
-  };
-
-  const formatDate = (s: string) =>
-    new Date(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
-        {showAuth && <AuthModal onClose={() => setShowAuth(false)} />}
-        <div className="text-center max-w-md">
-          <BarChart2 className="w-16 h-16 text-primary-400 mx-auto mb-4" />
-          <h1 className="text-3xl font-bold text-gray-900 mb-3">Organizer Dashboard</h1>
-          <p className="text-gray-600 mb-6">Sign in to create and manage your events.</p>
-          <button onClick={() => setShowAuth(true)} className="btn-primary px-8">Sign In</button>
-        </div>
-      </div>
-    );
-  }
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="w-12 h-12 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
-        <div className="flex items-center justify-between mb-8">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900">Organizer Dashboard</h1>
-            <p className="text-gray-500 mt-1">Manage your events and track performance</p>
-          </div>
-          <button onClick={openCreate} className="btn-primary flex items-center space-x-2">
-            <Plus className="w-5 h-5" />
-            <span>Create Event</span>
-          </button>
+    <Modal wide title={event ? 'Edit event' : 'New event'} onClose={onClose}>
+      <form onSubmit={submit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Field label="Title" className="sm:col-span-2"><input required maxLength={120} {...bind('title')} /></Field>
+        <Field label="Description" className="sm:col-span-2"><textarea required rows={3} maxLength={4000} {...bind('description')} /></Field>
+        <Field label="Starts (Seattle time)"><input required type="datetime-local" {...bind('startTime')} /></Field>
+        <Field label="Ends"><input required type="datetime-local" min={form.startTime} {...bind('endTime')} /></Field>
+        <Field label="Venue"><input required maxLength={120} {...bind('venueName')} /></Field>
+        <Field label="Street address"><input maxLength={200} {...bind('venueAddress')} /></Field>
+        <Field label="Neighborhood"><select {...bind('venueNeighborhood')}>{[...new Set([...NEIGHBORHOODS, form.venueNeighborhood])].map(n => <option key={n}>{n}</option>)}</select></Field>
+        <Field label="Category">
+          <select className="input" value={form.category} onChange={e => set({ category: e.target.value as EventCategory })}>{CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
+        </Field>
+        <Field label="Price in dollars (0 for free)"><input className="input" type="number" min={0} step="0.01" required value={form.price} onChange={e => set({ price: Number(e.target.value) })} /></Field>
+        <Field label="Capacity (0 for no limit)"><input className="input" type="number" min={0} step={1} required value={form.capacity} onChange={e => set({ capacity: Number(e.target.value) })} /></Field>
+        <Field label="Picture address (optional)" className="sm:col-span-2"><input type="url" pattern="https://.*" title="Start with https://" {...bind('imageUrl')} /></Field>
+        <Field label="Tags, separated by commas (optional)" className="sm:col-span-2"><input className="input" value={tags} onChange={e => setTags(e.target.value)} /></Field>
+        <div className="sm:col-span-2 space-y-4">
+          <ErrorNote>{error}</ErrorNote>
+          <p className="text-sm text-gray-600">SeattleSocial takes no payment. If you set a price, collect it from guests yourself.</p>
+          <button disabled={saving} className="w-full btn-primary">{saving ? 'Saving...' : event ? 'Save changes' : 'Publish event'}</button>
         </div>
-
-        {/* Stats */}
-        {stats && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-            <StatCard icon={<Calendar className="w-6 h-6 text-primary-600" />} label="Total Events" value={stats.totalEvents} />
-            <StatCard icon={<Calendar className="w-6 h-6 text-blue-500" />} label="Upcoming" value={stats.upcomingEvents} />
-            <StatCard icon={<Users className="w-6 h-6 text-green-500" />} label="Total Attendees" value={stats.totalAttendees} />
-            <StatCard icon={<DollarSign className="w-6 h-6 text-yellow-500" />} label="Revenue" value={`$${stats.totalRevenue.toFixed(0)}`} />
-          </div>
-        )}
-
-        {/* Event Form Modal */}
-        {showForm && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl my-4">
-              <div className="p-8">
-                <h2 className="text-2xl font-bold text-gray-900 mb-6">
-                  {editingId ? 'Edit Event' : 'Create New Event'}
-                </h2>
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="md:col-span-2">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Event Title *</label>
-                      <input required type="text" value={form.title}
-                        onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
-                        placeholder="e.g. Jazz Night at Tula's"
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div className="md:col-span-2">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Description *</label>
-                      <textarea required value={form.description} rows={3}
-                        onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
-                        placeholder="Describe your event..."
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 resize-none" />
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Category *</label>
-                      <select required value={form.category}
-                        onChange={e => setForm(f => ({ ...f, category: e.target.value as EventCategory }))}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white">
-                        {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Neighborhood *</label>
-                      <select required value={form.venueNeighborhood}
-                        onChange={e => setForm(f => ({ ...f, venueNeighborhood: e.target.value }))}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white">
-                        {NEIGHBORHOODS.map(n => <option key={n} value={n}>{n}</option>)}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Venue Name *</label>
-                      <input required type="text" value={form.venueName}
-                        onChange={e => setForm(f => ({ ...f, venueName: e.target.value }))}
-                        placeholder="e.g. Tula's Jazz Club"
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Venue Address</label>
-                      <input type="text" value={form.venueAddress}
-                        onChange={e => setForm(f => ({ ...f, venueAddress: e.target.value }))}
-                        placeholder="e.g. 2214 2nd Ave"
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Start Date & Time *</label>
-                      <input required type="datetime-local" value={form.startTime}
-                        onChange={e => setForm(f => ({ ...f, startTime: e.target.value }))}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">End Date & Time *</label>
-                      <input required type="datetime-local" value={form.endTime}
-                        onChange={e => setForm(f => ({ ...f, endTime: e.target.value }))}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Ticket Price ($)</label>
-                      <input type="number" min="0" step="1" value={form.price}
-                        onChange={e => setForm(f => ({ ...f, price: Number(e.target.value) }))}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Capacity</label>
-                      <input type="number" min="1" value={form.capacity}
-                        onChange={e => setForm(f => ({ ...f, capacity: Number(e.target.value) }))}
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div className="md:col-span-2">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Image URL</label>
-                      <input type="url" value={form.imageUrl}
-                        onChange={e => setForm(f => ({ ...f, imageUrl: e.target.value }))}
-                        placeholder="https://images.unsplash.com/..."
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-
-                    <div className="md:col-span-2">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Tags (comma-separated)</label>
-                      <input type="text" value={tagsInput} onChange={e => setTagsInput(e.target.value)}
-                        placeholder="e.g. live-music, 21+, outdoor"
-                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500" />
-                    </div>
-                  </div>
-
-                  {error && (
-                    <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm">{error}</div>
-                  )}
-
-                  <div className="flex gap-3 pt-2">
-                    <button type="button" onClick={() => setShowForm(false)} className="flex-1 btn-secondary">Cancel</button>
-                    <button type="submit" disabled={submitting} className="flex-1 btn-primary disabled:opacity-60">
-                      {submitting ? 'Saving...' : editingId ? 'Save Changes' : 'Create Event'}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Events Table */}
-        {events.length === 0 ? (
-          <div className="text-center py-16 bg-white rounded-xl shadow-md">
-            <div className="text-5xl mb-4">🎪</div>
-            <h3 className="text-xl font-bold text-gray-900 mb-2">No events yet</h3>
-            <p className="text-gray-600 mb-6">Create your first event and start building your audience.</p>
-            <button onClick={openCreate} className="btn-primary">Create Your First Event</button>
-          </div>
-        ) : (
-          <div className="bg-white rounded-xl shadow-md overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>
-                    <th className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider px-6 py-3">Event</th>
-                    <th className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider px-6 py-3">Date</th>
-                    <th className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider px-6 py-3">Tickets</th>
-                    <th className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider px-6 py-3">Revenue</th>
-                    <th className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider px-6 py-3">Status</th>
-                    <th className="text-left text-xs font-semibold text-gray-500 uppercase tracking-wider px-6 py-3">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {events.map(event => (
-                    <tr key={event.id} className="hover:bg-gray-50 transition-colors">
-                      <td className="px-6 py-4">
-                        <div className="flex items-center space-x-3">
-                          {event.imageUrl && (
-                            <img src={event.imageUrl} alt="" className="w-10 h-10 rounded-lg object-cover" />
-                          )}
-                          <div>
-                            <Link to={`/events/${event.id}`} className="font-semibold text-gray-900 hover:text-primary-600 line-clamp-1">
-                              {event.title}
-                            </Link>
-                            <span className="text-xs text-gray-400 capitalize">{event.category.replace('-', ' & ')}</span>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-600">{formatDate(event.startTime)}</td>
-                      <td className="px-6 py-4">
-                        <div className="text-sm font-medium text-gray-900">{event.ticketsSold}/{event.capacity}</div>
-                        <div className="w-24 bg-gray-200 rounded-full h-1.5 mt-1">
-                          <div
-                            className="bg-primary-600 h-1.5 rounded-full"
-                            style={{ width: `${Math.min(100, (event.ticketsSold / event.capacity) * 100)}%` }}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-sm text-gray-900 font-medium">
-                        ${(event.ticketsSold * event.price).toFixed(0)}
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                          event.isPublished ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'
-                        }`}>
-                          {event.isPublished ? 'Published' : 'Draft'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center space-x-2">
-                          <button onClick={() => handleTogglePublish(event)}
-                            title={event.isPublished ? 'Unpublish' : 'Publish'}
-                            className="p-1.5 text-gray-400 hover:text-primary-600 transition-colors">
-                            {event.isPublished ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                          <button onClick={() => openEdit(event)} className="p-1.5 text-gray-400 hover:text-blue-600 transition-colors">
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button onClick={() => handleDelete(event.id)} className="p-1.5 text-gray-400 hover:text-red-600 transition-colors">
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
+      </form>
+    </Modal>
   );
 }
 
-function StatCard({ icon, label, value }: { icon: React.ReactNode; label: string; value: string | number }) {
+function Dashboard() {
+  const { refreshEvents } = useApp();
+  const [data, setData] = useState<{ events: Event[]; stats: OrganizerStats } | null>(null);
+  const [error, setError] = useState('');
+  const [editing, setEditing] = useState<Event | 'new' | null>(null);
+
+  const load = useCallback(() => api.organizer.events().then(setData, err => setError(errorText(err))), []);
+  useEffect(() => { void load(); }, [load]);
+
+  const change = async (action: () => Promise<unknown>) => {
+    setError('');
+    try { await action(); await Promise.all([load(), refreshEvents()]); } catch (err) { setError(errorText(err)); }
+  };
+  const remove = (event: Event) => {
+    const warning = event.going > 0 ? ` ${event.going} going will be told it's off.` : '';
+    if (window.confirm(`Delete ${event.title}?${warning} This can't be undone.`)) void change(() => api.organizer.remove(event.id));
+  };
+
+  if (!data) return error ? <main className="max-w-xl mx-auto px-4 py-20"><ErrorNote>{error}</ErrorNote></main> : <Spinner label="Loading your events..." />;
+  const { events, stats } = data;
+  const now = seattleNow();
   return (
-    <div className="bg-white rounded-xl shadow-md p-5">
-      <div className="flex items-center space-x-3 mb-2">
-        {icon}
-        <span className="text-sm font-medium text-gray-500">{label}</span>
+    <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
+      {editing && (
+        <EventEditor event={editing === 'new' ? null : editing} onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); void change(async () => {}); }} />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-3xl font-bold text-gray-900">Your listings</h1>
+        <button onClick={() => setEditing('new')} className="btn-primary flex items-center gap-2"><Plus className="w-5 h-5" aria-hidden />New event</button>
       </div>
-      <div className="text-2xl font-bold text-gray-900">{value}</div>
-    </div>
+      <ErrorNote>{error}</ErrorNote>
+      {events.length === 0
+        ? <Empty icon="🎪" title="No listings yet"><p>Your event appears on the front page as soon as you publish it.</p></Empty>
+        : (
+          <>
+            <dl className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {([['Listings', stats.totalEvents], ['Upcoming', stats.upcomingEvents], ['People going', stats.totalGoing], ['Expected at the door', `$${stats.expectedAtDoor}`]] as const).map(([label, value]) => (
+                <div key={label} className="bg-white rounded-xl shadow-md p-4 flex flex-col-reverse"><dt className="text-sm text-gray-600">{label}</dt><dd className="text-2xl font-bold text-gray-900">{value}</dd></div>
+              ))}
+            </dl>
+            <ul className="space-y-3">
+              {events.map(e => (
+                <li key={e.id} className="bg-white rounded-xl shadow-md p-4 flex flex-wrap items-center gap-x-6 gap-y-2">
+                  <div className="flex-1 min-w-[12rem]">
+                    <Link to={`/events/${e.id}`} className="font-semibold text-gray-900 hover:text-primary-700">{e.title}</Link>
+                    <p className="text-sm text-gray-600">{formatWhen(e)}</p>
+                  </div>
+                  <p className="text-sm text-gray-700">{e.going}{e.capacity > 0 && ` of ${e.capacity}`} going</p>
+                  <span className={`px-2 py-1 rounded-full text-xs font-semibold ${e.endTime <= now || !e.isPublished ? 'bg-gray-200 text-gray-800' : 'bg-green-100 text-green-900'}`}>
+                    {e.endTime <= now ? 'Ended' : e.isPublished ? 'Published' : 'Hidden'}
+                  </span>
+                  <div className="flex gap-1">
+                    <button aria-label={`${e.isPublished ? 'Hide' : 'Publish'} ${e.title}`} onClick={() => void change(() => api.organizer.publish(e.id, !e.isPublished))} className="btn-icon">{e.isPublished ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}</button>
+                    <button aria-label={`Edit ${e.title}`} onClick={() => setEditing(e)} className="btn-icon"><Edit2 className="w-5 h-5" /></button>
+                    <button aria-label={`Delete ${e.title}`} onClick={() => remove(e)} className="btn-icon hover:text-red-700"><Trash2 className="w-5 h-5" /></button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+    </main>
   );
+}
+
+export default function OrganizerDashboard() {
+  return <MembersOnly title="List an event" reason="Sign in to publish an event and see who's going."><Dashboard /></MembersOnly>;
 }

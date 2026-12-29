@@ -1,92 +1,86 @@
+/**
+ * Optional paid membership through Stripe. Closed unless MEMBERSHIP_ON_SALE=true, because no extra
+ * features are built for members yet: decide what they get before switching it on.
+ */
 const express = require('express');
-const { getDb } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
 
 const PLANS = {
-  premium: { price: 1499, name: 'Premium', interval: 'month' },
-  'premium-plus': { price: 2999, name: 'Premium Plus', interval: 'month' }
+  premium: { price: 1499, name: 'Premium' },
+  'premium-plus': { price: 2999, name: 'Premium Plus' }
 };
 
-router.post('/create-checkout', requireAuth, async (req, res) => {
-  const { tier } = req.body;
-  if (!PLANS[tier]) return res.status(400).json({ error: 'Invalid membership tier' });
+const onSale = (env = process.env) =>
+  env.MEMBERSHIP_ON_SALE === 'true' && Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET && env.CLIENT_URL);
 
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  if (!stripeKey || stripeKey === 'sk_test_placeholder') {
-    return res.status(200).json({
-      mockCheckout: true,
-      tier,
-      plan: PLANS[tier],
-      message: 'Stripe not configured — this is a demo checkout'
-    });
-  }
+const getStripe = () => require('stripe')(process.env.STRIPE_SECRET_KEY);
 
-  try {
-    const stripe = require('stripe')(stripeKey);
-    const db = getDb();
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-
-    let customerId = db.prepare('SELECT stripe_customer_id FROM memberships WHERE user_id = ?').get(req.user.id)?.stripe_customer_id;
-    if (!customerId) {
-      const customer = await stripe.customers.create({ email: user.email, name: user.name });
-      customerId = customer.id;
-    }
-
-    const session = await stripe.checkout.sessions.create({
-      customer: customerId,
-      payment_method_types: ['card'],
-      mode: 'subscription',
-      line_items: [{
-        price_data: {
-          currency: 'usd',
-          product_data: { name: `SeattleSocial ${PLANS[tier].name}` },
-          unit_amount: PLANS[tier].price,
-          recurring: { interval: PLANS[tier].interval }
-        },
-        quantity: 1
-      }],
-      success_url: `${process.env.CLIENT_URL || 'http://localhost:5173'}/profile?upgraded=true`,
-      cancel_url: `${process.env.CLIENT_URL || 'http://localhost:5173'}/profile`
-    });
-
-    res.json({ checkoutUrl: session.url });
-  } catch (err) {
-    res.status(500).json({ error: 'Payment processing error', details: err.message });
-  }
+router.get('/plans', (_req, res) => {
+  res.json({ plans: onSale() ? Object.entries(PLANS).map(([id, plan]) => ({ id, ...plan })) : [] });
 });
 
-router.post('/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+router.post('/create-checkout', requireAuth, async (req, res, next) => {
+  if (!onSale()) return res.status(503).json({ error: 'Membership is not on sale' });
+  const { tier } = req.body;
+  if (!Object.hasOwn(PLANS, tier)) return res.status(400).json({ error: 'Unknown membership' });
+  if (req.user.membership_tier !== 'free') return res.status(409).json({ error: 'You already have a membership' });
+  try {
+    const metadata = { userId: String(req.user.id), tier };
+    const session = await getStripe().checkout.sessions.create({
+      mode: 'subscription',
+      customer_email: req.user.email,
+      metadata,
+      subscription_data: { metadata },
+      line_items: [{
+        quantity: 1,
+        price_data: {
+          currency: 'usd', unit_amount: PLANS[tier].price, recurring: { interval: 'month' },
+          product_data: { name: `SeattleSocial ${PLANS[tier].name}` }
+        }
+      }],
+      success_url: `${process.env.CLIENT_URL}/profile?upgraded=true`,
+      cancel_url: `${process.env.CLIENT_URL}/profile`
+    });
+    res.json({ checkoutUrl: session.url });
+  } catch (err) { next(err); }
+});
 
-  if (!stripeKey || !webhookSecret) return res.sendStatus(200);
+router.post('/webhook', (req, res) => {
+  const { STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET } = process.env;
+  if (!STRIPE_SECRET_KEY || !STRIPE_WEBHOOK_SECRET) return res.status(503).json({ error: 'Stripe is not set up' });
 
-  const stripe = require('stripe')(stripeKey);
   let event;
   try {
-    event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], webhookSecret);
-  } catch (err) {
-    return res.status(400).send(`Webhook Error: ${err.message}`);
+    event = getStripe().webhooks.constructEvent(req.body, req.headers['stripe-signature'], STRIPE_WEBHOOK_SECRET);
+  } catch {
+    return res.status(400).json({ error: 'Invalid signature' });
   }
 
-  if (event.type === 'checkout.session.completed') {
-    const session = event.data.object;
-    const db = getDb();
-    const customer = await stripe.customers.retrieve(session.customer);
-    const user = db.prepare('SELECT id FROM users WHERE email = ?').get(customer.email);
+  const { db } = req.app.locals;
+  const object = event.data.object;
+  const { userId, tier } = object.metadata || {};
+  if (event.type === 'checkout.session.completed' && Object.hasOwn(PLANS, tier || '')) {
+    const user = db.prepare('SELECT id FROM users WHERE id = ?').get(Number(userId));
     if (user) {
-      db.prepare(`
-        INSERT INTO memberships (user_id, tier, stripe_customer_id, stripe_subscription_id)
-        VALUES (?, 'premium', ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET tier = 'premium', stripe_subscription_id = excluded.stripe_subscription_id
-      `).run(user.id, session.customer, session.subscription);
-      db.prepare("UPDATE users SET membership_tier = 'premium' WHERE id = ?").run(user.id);
+      db.transaction(() => {
+        db.prepare(`
+          INSERT INTO memberships (user_id, tier, stripe_customer_id, stripe_subscription_id) VALUES (?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET tier = excluded.tier, stripe_customer_id = excluded.stripe_customer_id,
+            stripe_subscription_id = excluded.stripe_subscription_id
+        `).run(user.id, tier, object.customer, object.subscription);
+        db.prepare('UPDATE users SET membership_tier = ? WHERE id = ?').run(tier, user.id);
+      })();
+    }
+  } else if (event.type === 'customer.subscription.deleted') {
+    const member = db.prepare('SELECT user_id FROM memberships WHERE stripe_subscription_id = ?').get(object.id);
+    if (member) {
+      db.prepare('DELETE FROM memberships WHERE user_id = ?').run(member.user_id);
+      db.prepare("UPDATE users SET membership_tier = 'free' WHERE id = ?").run(member.user_id);
     }
   }
-
-  res.sendStatus(200);
+  res.json({ received: true });
 });
 
 module.exports = router;

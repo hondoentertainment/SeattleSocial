@@ -1,331 +1,176 @@
-import { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { mockEvents } from '../data/mockEvents';
-import { MapPin, Calendar, Users, Flame, Share2, Bookmark, BookmarkCheck, TrendingUp, ArrowLeft, CheckCircle, X } from 'lucide-react';
-import { useApp } from '../context/AppContext';
-import { calculateFOMOScore, getFOMOColor, getFOMOLabel, getFlameCount } from '../utils/fomoIndex';
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowLeft, Bookmark, BookmarkCheck, Calendar, CalendarPlus, ExternalLink, MapPin, Share2, Users } from 'lucide-react';
 import AuthModal from '../components/AuthModal';
+import { FomoBadge, SourceTag } from '../components/EventCard';
+import EventImage from '../components/EventImage';
+import { Empty, ErrorNote, Spinner } from '../components/ui';
+import { useApp } from '../context/AppContext';
+import { getCategory } from '../data/options';
+import type { Event } from '../types';
+import { api, ApiError, errorText } from '../utils/api';
+import { downloadIcs, getGoogleCalendarUrl, getMapUrl } from '../utils/calendar';
+import { formatDay, formatTime, formatWhen, seattleNow } from '../utils/dates';
+import { priceText } from '../utils/price';
+import { getFomo, spotsLeft } from '../utils/fomoIndex';
 
 export default function EventDetailPage() {
-  const { id } = useParams<{ id: string }>();
-  const { user, rsvpEventIds, savedEventIds, rsvpToEvent, cancelRsvp, saveEvent, unsaveEvent } = useApp();
+  const { id = '' } = useParams();
+  const { events } = useApp();
+  const [loaded, setLoaded] = useState<{ id: string; event?: Event; error?: string }>({ id: '' });
+
+  useEffect(() => {
+    let current = true;
+    api.event(id)
+      .then(({ event }) => { if (current) setLoaded({ id, event }); })
+      .catch(err => { if (current) setLoaded({ id, error: err instanceof ApiError && err.status === 404 ? '' : errorText(err) }); });
+    return () => { current = false; };
+  }, [id]);
+
+  // The shared list holds the live "going" count. Past and hidden events are only in the direct answer.
+  const event = events.find(e => e.id === id) ?? (loaded.id === id ? loaded.event : undefined);
+  if (event) return <EventDetail key={id} event={event} />;
+  if (loaded.id !== id) return <Spinner label="Loading event..." />;
+  return (
+    <main className="max-w-xl mx-auto px-4 py-20">
+      <Empty icon="🎟️" title={loaded.error ? "This event didn't load" : 'Event not found'}>
+        <p>{loaded.error || 'It may have been called off or taken down.'}</p>
+        <Link to="/" className="btn-primary inline-block">See what's on</Link>
+      </Empty>
+    </main>
+  );
+}
+
+function EventDetail({ event }: { event: Event }) {
+  const { user, rsvps, savedIds, join, leave, toggleSaved } = useApp();
   const [showAuth, setShowAuth] = useState(false);
-  const [rsvpState, setRsvpState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
-  const [rsvpMessage, setRsvpMessage] = useState('');
-  const [showShareToast, setShowShareToast] = useState(false);
+  const [spots, setSpots] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
 
-  const event = mockEvents.find(e => e.id === id);
+  const now = seattleNow();
+  const over = event.endTime <= now;
+  const rsvp = rsvps.find(r => r.eventId === event.id);
+  const isSaved = savedIds.has(event.id);
+  const left = spotsLeft(event);
+  const fomo = over ? null : getFomo(event, now);
+  const mostSpots = Math.min(10, left ?? 10);
 
-  if (!event) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <h2 className="text-2xl font-bold text-gray-900 mb-4">Event not found</h2>
-          <Link to="/" className="text-primary-600 hover:text-primary-700">Return to homepage</Link>
-        </div>
-      </div>
-    );
-  }
-
-  const fomo = calculateFOMOScore(event);
-  const fomoColor = getFOMOColor(fomo.total);
-  const fomoLabel = getFOMOLabel(fomo.total);
-  const flames = '🔥'.repeat(getFlameCount(fomo.total));
-  const percentageSold = Math.round((event.ticketsSold / event.capacity) * 100);
-  const spotsLeft = event.capacity - event.ticketsSold;
-  const isRsvped = rsvpEventIds.has(event.id);
-  const isSaved = savedEventIds.has(event.id);
-
-  const formatDate = (s: string) => new Date(s).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-  const formatTime = (s: string) => new Date(s).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-
-  const handleRSVP = async () => {
-    if (isRsvped) {
-      setRsvpState('loading');
-      try {
-        await cancelRsvp(event.id);
-        setRsvpMessage('RSVP cancelled.');
-        setRsvpState('success');
-      } catch (e) {
-        setRsvpMessage(e instanceof Error ? e.message : 'Failed to cancel RSVP');
-        setRsvpState('error');
-      }
-      setTimeout(() => setRsvpState('idle'), 3000);
-      return;
-    }
-
-    if (!user) { setShowAuth(true); return; }
-
-    setRsvpState('loading');
-    try {
-      const { isFirstEvent, totalPaid } = await rsvpToEvent(event.id);
-      const msg = isFirstEvent
-        ? "You're in! 🎉 First event FREE — enjoy the experience!"
-        : totalPaid === 0
-          ? "You're in! 🎉 This event is free!"
-          : `You're in! 🎉 $${totalPaid} charged to your card.`;
-      setRsvpMessage(msg);
-      setRsvpState('success');
-    } catch (e) {
-      setRsvpMessage(e instanceof Error ? e.message : 'Failed to RSVP');
-      setRsvpState('error');
-    }
+  const run = async (action: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    setError('');
+    setNote('');
+    try { await action(); setNote(done); } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   };
 
-  const handleSave = async () => {
-    if (isSaved) {
-      await unsaveEvent(event.id);
-    } else {
-      await saveEvent(event.id);
-    }
-  };
-
-  const handleShare = async () => {
+  const share = async () => {
     const url = window.location.href;
     if (navigator.share) {
-      try {
-        await navigator.share({ title: event.title, text: event.description, url });
-      } catch { /* user cancelled */ }
+      await navigator.share({ title: event.title, url }).catch(() => {}); // closing the share sheet is not an error
     } else {
-      await navigator.clipboard.writeText(url);
-      setShowShareToast(true);
-      setTimeout(() => setShowShareToast(false), 2500);
+      await run(() => navigator.clipboard.writeText(url), 'Link copied.');
     }
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      {showAuth && <AuthModal onClose={() => setShowAuth(false)} />}
+    <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      {showAuth && <AuthModal defaultMode="register" onClose={() => setShowAuth(false)} />}
+      <Link to="/" className="inline-flex items-center gap-2 text-gray-700 hover:text-primary-700 mb-5"><ArrowLeft className="w-5 h-5" aria-hidden />All events</Link>
 
-      {showShareToast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-gray-900 text-white px-6 py-3 rounded-full shadow-lg text-sm font-medium">
-          Link copied to clipboard!
-        </div>
-      )}
-
-      {/* Back Button */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
-        <Link to="/" className="inline-flex items-center text-gray-600 hover:text-primary-600 transition-colors">
-          <ArrowLeft className="w-5 h-5 mr-2" />Back to events
-        </Link>
-      </div>
-
-      {/* Hero Image */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="relative h-96 rounded-2xl overflow-hidden shadow-2xl">
-          <img src={event.imageUrl} alt={event.title} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
-          <div className="absolute bottom-8 left-8 right-8">
-            <div className="flex items-center space-x-3 mb-4">
-              <span className="bg-black/70 text-white px-4 py-2 rounded-full text-sm font-semibold capitalize">
-                {event.category.replace('-', ' & ')}
-              </span>
-              <span className={`${fomoColor} text-white px-4 py-2 rounded-full text-sm font-bold`}>
-                {flames} FOMO: {fomo.total}
-              </span>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <div className="lg:col-span-2 space-y-6">
+          <EventImage event={event} className="w-full h-56 md:h-72 rounded-2xl text-7xl" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <span className="bg-gray-200 text-gray-800 px-3 py-1 rounded-full text-sm font-semibold">{getCategory(event.category).label}</span>
+              <SourceTag event={event} />
+              {!over && <FomoBadge event={event} />}
+              {!event.isPublished && <span className="bg-gray-800 text-white px-3 py-1 rounded-full text-sm font-semibold">Hidden: only you can see this</span>}
             </div>
-            <h1 className="text-4xl md:text-5xl font-bold text-white mb-2">{event.title}</h1>
+            <h1 className="text-3xl md:text-4xl font-bold text-gray-900 break-words">{event.title}</h1>
+            <p className="text-gray-600 mt-2">Hosted by {event.organizerName}</p>
           </div>
+
+          {event.source === 'sample' && (
+            <p className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-lg">This is a made-up event that shows how the site works. The host and venue aren't real.</p>
+          )}
+
+          <section className="bg-white rounded-xl shadow-md p-6">
+            <h2 className="text-xl font-bold text-gray-900 mb-3">About this event</h2>
+            <p className="text-gray-700 leading-relaxed whitespace-pre-line break-words">{event.description}</p>
+            {event.url && (
+              <a href={event.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 mt-4 text-primary-700 font-medium hover:underline">
+                See the city's permit list<ExternalLink className="w-4 h-4" aria-hidden />
+              </a>
+            )}
+            {event.tags.length > 0 && (
+              <ul aria-label="Tags" className="mt-5 flex flex-wrap gap-2">{event.tags.map(t => <li key={t} className="bg-gray-100 text-gray-700 px-3 py-1 rounded-full text-sm">#{t}</li>)}</ul>
+            )}
+          </section>
+
+          {fomo && (
+            <section className="bg-white rounded-xl shadow-md p-6">
+              <h2 className="text-xl font-bold text-gray-900 mb-1">FOMO score: {fomo.score} of 100</h2>
+              <p className="text-gray-600 text-sm">{fomo.fill} of 75 for how full it is, and {fomo.soon} of 25 for how soon it starts.</p>
+            </section>
+          )}
         </div>
-      </div>
 
-      {/* Main Content */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Left Column */}
-          <div className="lg:col-span-2 space-y-8">
-            {/* FOMO Alert */}
-            <div className={`${fomoColor} text-white p-6 rounded-xl`}>
-              <div className="flex items-center space-x-3 mb-2">
-                <Flame className="w-6 h-6" />
-                <h3 className="text-xl font-bold">{fomoLabel}</h3>
+        <aside className="lg:sticky lg:top-24 self-start bg-white rounded-xl shadow-xl p-6 space-y-5">
+          <div>
+            <div className={`text-3xl font-bold ${event.price === 0 ? 'text-green-700' : 'text-gray-900'}`}>{priceText(event.price)}</div>
+            {event.price !== null && event.price > 0 && <p className="text-sm text-gray-600">Per person, paid to the organizer. Nothing is charged here.</p>}
+          </div>
+          <ul className="space-y-4 text-gray-900">
+            <li className="flex gap-3"><Calendar className="w-5 h-5 text-gray-500 mt-0.5 shrink-0" aria-hidden />
+              {event.allDay
+                ? <div className="font-semibold">{formatWhen(event)}<div className="text-sm font-normal text-gray-600">Start time not listed</div></div>
+                : <div className="font-semibold">{formatDay(event.startTime, true)}<div className="text-sm font-normal text-gray-600">{formatTime(event.startTime)} to {formatTime(event.endTime)}</div></div>}
+            </li>
+            <li className="flex gap-3"><MapPin className="w-5 h-5 text-gray-500 mt-0.5 shrink-0" aria-hidden />
+              <div className="min-w-0"><div className="font-semibold break-words">{event.venue.name}</div>
+                <div className="text-sm text-gray-600">{[event.venue.address, event.venue.neighborhood].filter(Boolean).join(', ')}</div>
+                {event.source !== 'sample' && <a href={getMapUrl(event)} target="_blank" rel="noopener noreferrer" className="text-sm text-primary-700 hover:underline">Open in Google Maps</a>}
               </div>
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
-                <span>{percentageSold}% sold out</span>
-                <span>•</span>
-                <span>{spotsLeft} spot{spotsLeft !== 1 ? 's' : ''} left</span>
-                <span>•</span>
-                <span>{event.attendees} people going</span>
-              </div>
+            </li>
+            <li className="flex gap-3"><Users className="w-5 h-5 text-gray-500 mt-0.5 shrink-0" aria-hidden />
+              <div className="font-semibold">{event.going} going from SeattleSocial{left !== null && <div className="text-sm font-normal text-gray-600">{left} of {event.capacity} spots left</div>}</div>
+            </li>
+          </ul>
 
-              {/* FOMO Breakdown */}
-              <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
-                <div className="bg-white/20 rounded-lg px-3 py-2">
-                  <div className="font-semibold">Fill Rate</div>
-                  <div>{fomo.fillRate}/40 pts</div>
-                </div>
-                <div className="bg-white/20 rounded-lg px-3 py-2">
-                  <div className="font-semibold">Time Pressure</div>
-                  <div>{fomo.timePressure}/25 pts</div>
-                </div>
-                <div className="bg-white/20 rounded-lg px-3 py-2">
-                  <div className="font-semibold">Social Proof</div>
-                  <div>{fomo.socialProof}/20 pts</div>
-                </div>
-                <div className="bg-white/20 rounded-lg px-3 py-2">
-                  <div className="font-semibold">Friend Factor</div>
-                  <div>{fomo.friendFactor}/15 pts</div>
-                </div>
-              </div>
-            </div>
+          <ErrorNote>{error}</ErrorNote>
+          <p role="status" className={note ? 'bg-green-50 border border-green-200 text-green-900 px-4 py-3 rounded-lg text-sm' : 'sr-only'}>{note}</p>
 
-            {/* Description */}
-            <div className="bg-white rounded-xl shadow-md p-8">
-              <h2 className="text-2xl font-bold text-gray-900 mb-4">About This Event</h2>
-              <p className="text-gray-700 text-lg leading-relaxed">{event.description}</p>
-              <div className="mt-6 flex flex-wrap gap-2">
-                {event.tags.map(tag => (
-                  <span key={tag} className="bg-gray-100 text-gray-700 px-4 py-2 rounded-full text-sm">#{tag}</span>
-                ))}
+          {over ? <p className="font-semibold text-gray-700">This event has ended.</p>
+            : rsvp ? (
+              <div className="space-y-3">
+                <p className="font-semibold text-green-800">You're going{rsvp.spots > 1 && ` with ${rsvp.spots} spots`}.{rsvp.dueAtDoor > 0 && ` Bring $${rsvp.dueAtDoor} for the organizer.`}</p>
+                <button disabled={busy} onClick={() => void run(() => leave(event.id), "You're off the list.")} className="w-full btn-secondary">Can't make it</button>
               </div>
-            </div>
-
-            {/* Organizer */}
-            <div className="bg-white rounded-xl shadow-md p-8">
-              <h2 className="text-2xl font-bold text-gray-900 mb-4">Organizer</h2>
-              <div className="flex items-center space-x-4">
-                <div className="w-16 h-16 bg-primary-100 rounded-full flex items-center justify-center">
-                  <span className="text-2xl">🎭</span>
-                </div>
-                <div>
-                  <h3 className="text-xl font-bold text-gray-900">{event.organizerName}</h3>
-                  <p className="text-gray-600">Verified Organizer</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Friends */}
-            {event.friendsGoing > 0 && (
-              <div className="bg-primary-50 border-2 border-primary-200 rounded-xl p-6">
-                <div className="flex items-center space-x-3 mb-3">
-                  <Users className="w-6 h-6 text-primary-600" />
-                  <h3 className="text-xl font-bold text-gray-900">{event.friendsGoing} of your friends are going!</h3>
-                </div>
-                <p className="text-gray-700">Join them for an amazing experience. Events are more fun with friends!</p>
+            ) : left === 0 ? <p className="font-semibold text-gray-700">This event is full.</p>
+            : event.isPublished && (
+              <div className="flex gap-3">
+                <select aria-label="Spots" value={Math.min(spots, mostSpots)} onChange={e => setSpots(Number(e.target.value))} className="input !w-20">
+                  {Array.from({ length: mostSpots }, (_, i) => <option key={i + 1}>{i + 1}</option>)}
+                </select>
+                <button disabled={busy} className="flex-1 btn-primary"
+                  onClick={() => (user ? void run(() => join(event.id, Math.min(spots, mostSpots)), event.source === 'city' ? "Added to your events. This isn't a ticket, so check with the organizer." : "You're on the list.") : setShowAuth(true))}>
+                  I'm going
+                </button>
               </div>
             )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <button disabled={busy} aria-pressed={isSaved} onClick={() => void run(() => toggleSaved(event.id), isSaved ? 'Removed from saved.' : 'Saved to My events.')} className="btn-small">
+              {isSaved ? <BookmarkCheck className="w-4 h-4" aria-hidden /> : <Bookmark className="w-4 h-4" aria-hidden />}{isSaved ? 'Saved' : 'Save'}
+            </button>
+            <button onClick={() => void share()} className="btn-small"><Share2 className="w-4 h-4" aria-hidden />Share</button>
+            <button onClick={() => downloadIcs([event], event.title)} className="btn-small"><CalendarPlus className="w-4 h-4" aria-hidden />Calendar file</button>
+            <a href={getGoogleCalendarUrl(event)} target="_blank" rel="noopener noreferrer" className="btn-small"><CalendarPlus className="w-4 h-4" aria-hidden />Google</a>
           </div>
-
-          {/* Right Column — Booking Card */}
-          <div className="lg:col-span-1">
-            <div className="bg-white rounded-xl shadow-xl p-8 sticky top-24">
-              {/* Price */}
-              <div className="mb-6 pb-6 border-b border-gray-200">
-                {event.price === 0 ? (
-                  <div>
-                    <div className="text-4xl font-bold text-green-600 mb-2">FREE</div>
-                    <p className="text-sm text-gray-600">No charge for this event</p>
-                  </div>
-                ) : (
-                  <div>
-                    <div className="flex items-baseline space-x-2 mb-2">
-                      <span className="text-4xl font-bold text-gray-900">${event.price}</span>
-                      <span className="text-gray-600">per ticket</span>
-                    </div>
-                    {!user && (
-                      <p className="text-sm text-green-600 font-semibold">🎁 Your first event is FREE!</p>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Event Info */}
-              <div className="space-y-4 mb-6">
-                <div className="flex items-start space-x-3">
-                  <Calendar className="w-5 h-5 text-gray-400 mt-1 flex-shrink-0" />
-                  <div>
-                    <div className="font-semibold text-gray-900">{formatDate(event.startTime)}</div>
-                    <div className="text-sm text-gray-600">{formatTime(event.startTime)} – {formatTime(event.endTime)}</div>
-                  </div>
-                </div>
-                <div className="flex items-start space-x-3">
-                  <MapPin className="w-5 h-5 text-gray-400 mt-1 flex-shrink-0" />
-                  <div>
-                    <div className="font-semibold text-gray-900">{event.venue.name}</div>
-                    <div className="text-sm text-gray-600">{event.venue.address}</div>
-                    <div className="text-sm text-gray-600">{event.venue.neighborhood}, Seattle</div>
-                    <a
-                      href={`https://maps.google.com/?q=${encodeURIComponent(event.venue.address + ', Seattle, WA')}`}
-                      target="_blank" rel="noopener noreferrer"
-                      className="text-xs text-primary-600 hover:underline mt-1 inline-block"
-                    >
-                      View on Google Maps →
-                    </a>
-                  </div>
-                </div>
-                <div className="flex items-start space-x-3">
-                  <Users className="w-5 h-5 text-gray-400 mt-1 flex-shrink-0" />
-                  <div>
-                    <div className="font-semibold text-gray-900">{event.attendees} attending</div>
-                    <div className="text-sm text-gray-600">Capacity: {event.capacity}</div>
-                  </div>
-                </div>
-              </div>
-
-              {/* RSVP feedback */}
-              {rsvpState === 'success' && (
-                <div className="mb-4 bg-green-50 border border-green-200 text-green-800 px-4 py-3 rounded-lg text-sm flex items-center space-x-2">
-                  <CheckCircle className="w-4 h-4 flex-shrink-0" />
-                  <span>{rsvpMessage}</span>
-                </div>
-              )}
-              {rsvpState === 'error' && (
-                <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex items-center space-x-2">
-                  <X className="w-4 h-4 flex-shrink-0" />
-                  <span>{rsvpMessage}</span>
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              <div className="space-y-3">
-                <button
-                  onClick={handleRSVP}
-                  disabled={rsvpState === 'loading'}
-                  className={`w-full text-lg py-4 rounded-lg font-semibold transition-all disabled:opacity-60 ${
-                    isRsvped
-                      ? 'bg-green-100 text-green-800 border-2 border-green-400 hover:bg-red-50 hover:text-red-700 hover:border-red-400'
-                      : 'btn-primary'
-                  }`}
-                >
-                  {rsvpState === 'loading' ? 'Processing...' : isRsvped ? '✓ You\'re Going — Cancel?' : 'Reserve Your Spot'}
-                </button>
-
-                <button
-                  onClick={handleSave}
-                  className="w-full btn-secondary py-3 flex items-center justify-center space-x-2"
-                >
-                  {isSaved ? <BookmarkCheck className="w-5 h-5 text-primary-600" /> : <Bookmark className="w-5 h-5" />}
-                  <span>{isSaved ? 'Saved!' : 'Save for Later'}</span>
-                </button>
-
-                <button
-                  onClick={handleShare}
-                  className="w-full btn-secondary py-3 flex items-center justify-center space-x-2"
-                >
-                  <Share2 className="w-5 h-5" />
-                  <span>Share Event</span>
-                </button>
-              </div>
-
-              {/* Premium Upsell */}
-              {(!user || user.membership_tier === 'free') && (
-                <div className="mt-6 p-4 bg-gradient-to-br from-primary-50 to-primary-100 rounded-lg border border-primary-200">
-                  <div className="flex items-center space-x-2 mb-2">
-                    <TrendingUp className="w-5 h-5 text-primary-600" />
-                    <span className="font-bold text-gray-900">Premium Member Benefit</span>
-                  </div>
-                  <p className="text-sm text-gray-700 mb-3">
-                    Get early access to high-demand events like this one. Upgrade to Premium today!
-                  </p>
-                  <Link to="/profile" className="text-sm text-primary-600 font-semibold hover:underline">
-                    Upgrade now →
-                  </Link>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        </aside>
       </div>
-    </div>
+    </main>
   );
 }

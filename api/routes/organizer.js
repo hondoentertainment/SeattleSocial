@@ -1,120 +1,88 @@
 const express = require('express');
-const { getDb } = require('../db');
+const { randomUUID } = require('crypto');
 const { requireAuth } = require('../middleware/auth');
+const { readEventInput } = require('../lib/eventInput');
+const { toEvent, removeEvent, notifyGoing } = require('../lib/eventStore');
+const { seattleNow, formatDay } = require('../lib/dates');
 
 const router = express.Router();
+router.use(requireAuth);
 
-function makeEventId() {
-  return `evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-}
+const getRow = (db, id) => db.prepare('SELECT * FROM events WHERE id = ?').get(id);
 
-router.get('/events', requireAuth, (req, res) => {
-  const db = getDb();
-  const rows = db.prepare(
-    'SELECT * FROM events WHERE organizer_id = ? ORDER BY start_time DESC'
-  ).all(String(req.user.id));
-
-  const events = rows.map(row => ({
-    id: row.id, title: row.title, category: row.category,
-    startTime: row.start_time, price: row.price,
-    capacity: row.capacity, ticketsSold: row.tickets_sold,
-    attendees: row.attendees, fomoScore: row.fomo_score,
-    isPublished: Boolean(row.is_published),
-    imageUrl: row.image_url
-  }));
-
-  res.json({ events });
-});
-
-router.post('/events', requireAuth, (req, res) => {
-  const {
-    title, description, venueName, venueAddress, venueNeighborhood,
-    startTime, endTime, category, price = 0, capacity = 100,
-    imageUrl = '', tags = [], videoUrl = ''
-  } = req.body;
-
-  if (!title || !description || !venueName || !startTime || !endTime || !category) {
-    return res.status(400).json({ error: 'title, description, venueName, startTime, endTime, and category are required' });
+/** Loads the event into req.event, only for the member who runs it. */
+router.param('id', (req, res, next, id) => {
+  const row = getRow(req.app.locals.db, id);
+  if (!row || row.source !== 'member' || row.organizer_id !== String(req.user.id)) {
+    return res.status(404).json({ error: 'Event not found, or you are not its organizer' });
   }
-
-  const db = getDb();
-  const user = db.prepare('SELECT name FROM users WHERE id = ?').get(req.user.id);
-  const id = makeEventId();
-
-  db.prepare(`
-    INSERT INTO events (
-      id, title, description, organizer_id, organizer_name,
-      venue_id, venue_name, venue_address, venue_neighborhood,
-      start_time, end_time, category, price, capacity,
-      image_url, video_url, tags, fomo_score, tickets_sold, attendees
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 50, 0, 0)
-  `).run(
-    id, title, description, String(req.user.id), user.name,
-    `venue_${id}`, venueName, venueAddress, venueNeighborhood || 'Seattle',
-    startTime, endTime, category, price, capacity,
-    imageUrl, videoUrl, JSON.stringify(tags)
-  );
-
-  const event = db.prepare('SELECT * FROM events WHERE id = ?').get(id);
-  res.status(201).json({ event });
+  req.event = row;
+  next();
 });
 
-router.put('/events/:id', requireAuth, (req, res) => {
-  const db = getDb();
-  const event = db.prepare('SELECT * FROM events WHERE id = ? AND organizer_id = ?').get(req.params.id, String(req.user.id));
-  if (!event) return res.status(404).json({ error: 'Event not found or you are not the organizer' });
-
-  const {
-    title, description, venueName, venueAddress, venueNeighborhood,
-    startTime, endTime, category, price, capacity, imageUrl, tags, isPublished
-  } = req.body;
-
-  db.prepare(`
-    UPDATE events SET
-      title = COALESCE(?, title),
-      description = COALESCE(?, description),
-      venue_name = COALESCE(?, venue_name),
-      venue_address = COALESCE(?, venue_address),
-      venue_neighborhood = COALESCE(?, venue_neighborhood),
-      start_time = COALESCE(?, start_time),
-      end_time = COALESCE(?, end_time),
-      category = COALESCE(?, category),
-      price = COALESCE(?, price),
-      capacity = COALESCE(?, capacity),
-      image_url = COALESCE(?, image_url),
-      tags = COALESCE(?, tags),
-      is_published = COALESCE(?, is_published)
-    WHERE id = ?
-  `).run(
-    title, description, venueName, venueAddress, venueNeighborhood,
-    startTime, endTime, category, price, capacity, imageUrl,
-    tags ? JSON.stringify(tags) : null,
-    isPublished !== undefined ? (isPublished ? 1 : 0) : null,
-    req.params.id
-  );
-
-  const updated = db.prepare('SELECT * FROM events WHERE id = ?').get(req.params.id);
-  res.json({ event: updated });
+router.get('/events', (req, res) => {
+  const { db } = req.app.locals;
+  const id = String(req.user.id);
+  const rows = db.prepare("SELECT * FROM events WHERE organizer_id = ? AND source = 'member' ORDER BY start_time DESC").all(id);
+  const now = seattleNow();
+  res.json({
+    events: rows.map(toEvent),
+    stats: {
+      totalEvents: rows.length,
+      upcomingEvents: rows.filter(e => e.is_published && e.start_time > now).length,
+      totalGoing: rows.reduce((sum, e) => sum + e.tickets_sold, 0),
+      expectedAtDoor: rows.reduce((sum, e) => sum + e.tickets_sold * (e.price || 0), 0)
+    }
+  });
 });
 
-router.delete('/events/:id', requireAuth, (req, res) => {
-  const db = getDb();
-  const event = db.prepare('SELECT * FROM events WHERE id = ? AND organizer_id = ?').get(req.params.id, String(req.user.id));
-  if (!event) return res.status(404).json({ error: 'Event not found or you are not the organizer' });
-
-  db.prepare('DELETE FROM events WHERE id = ?').run(req.params.id);
-  res.json({ message: 'Event deleted' });
+router.post('/events', (req, res) => {
+  const { db } = req.app.locals;
+  const { event, error } = readEventInput(req.body);
+  if (error) return res.status(400).json({ error });
+  if (event.end_time <= seattleNow()) return res.status(400).json({ error: 'That time has already passed' });
+  const row = {
+    ...event, id: `evt_${randomUUID()}`, organizer_id: String(req.user.id), organizer_name: req.user.name,
+    venue_id: '', source: 'member'
+  };
+  const columns = Object.keys(row);
+  db.prepare(`INSERT INTO events (${columns.join(', ')}) VALUES (${columns.map(c => `@${c}`).join(', ')})`).run(row);
+  res.status(201).json({ event: toEvent(getRow(db, row.id)) });
 });
 
-router.get('/stats', requireAuth, (req, res) => {
-  const db = getDb();
-  const organizerId = String(req.user.id);
-  const totalEvents = db.prepare('SELECT COUNT(*) as c FROM events WHERE organizer_id = ?').get(organizerId).c;
-  const totalAttendees = db.prepare('SELECT COALESCE(SUM(attendees), 0) as s FROM events WHERE organizer_id = ?').get(organizerId).s;
-  const totalRevenue = db.prepare('SELECT COALESCE(SUM(total_paid), 0) as s FROM rsvps r JOIN events e ON r.event_id = e.id WHERE e.organizer_id = ?').get(organizerId).s;
-  const upcomingEvents = db.prepare("SELECT COUNT(*) as c FROM events WHERE organizer_id = ? AND start_time > datetime('now')").get(organizerId).c;
+router.put('/events/:id', (req, res) => {
+  const { db } = req.app.locals;
+  const before = req.event;
+  const { event, error } = readEventInput(req.body);
+  if (error) return res.status(400).json({ error });
+  if (event.capacity > 0 && event.capacity < before.tickets_sold) {
+    return res.status(409).json({ error: `${before.tickets_sold} spots are already taken, so capacity can't go below that` });
+  }
+  db.transaction(() => {
+    db.prepare(`UPDATE events SET ${Object.keys(event).map(c => `${c} = @${c}`).join(', ')} WHERE id = @id`)
+      .run({ ...event, id: before.id });
+    if (event.start_time !== before.start_time || event.venue_name !== before.venue_name) {
+      notifyGoing(db, before.id, 'event_changed', `${event.title} has changed`,
+        `Now ${formatDay(event.start_time)} at ${event.venue_name}. Open the event for the details.`);
+    }
+  })();
+  res.json({ event: toEvent(getRow(db, before.id)) });
+});
 
-  res.json({ stats: { totalEvents, totalAttendees, totalRevenue, upcomingEvents } });
+router.put('/events/:id/published', (req, res) => {
+  const { db } = req.app.locals;
+  if (typeof req.body.isPublished !== 'boolean') return res.status(400).json({ error: 'isPublished must be true or false' });
+  // Hiding an event would strand people who plan to go. Deleting it tells them.
+  if (!req.body.isPublished && req.event.tickets_sold > 0) {
+    return res.status(409).json({ error: 'People are already going. Delete the event to call it off and let them know.' });
+  }
+  db.prepare('UPDATE events SET is_published = ? WHERE id = ?').run(req.body.isPublished ? 1 : 0, req.event.id);
+  res.json({ event: toEvent(getRow(db, req.event.id)) });
+});
+
+router.delete('/events/:id', (req, res) => {
+  removeEvent(req.app.locals.db, req.event, `The organizer called off the event on ${formatDay(req.event.start_time)}.`);
+  res.json({ deleted: true });
 });
 
 module.exports = router;

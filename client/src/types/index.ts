@@ -1,71 +1,52 @@
+export type EventCategory =
+  | 'music' | 'food-drink' | 'arts-culture' | 'sports-fitness'
+  | 'networking' | 'learning' | 'nightlife' | 'community';
+
 export interface Event {
   id: string;
   title: string;
   description: string;
-  organizerId: string;
   organizerName: string;
-  venue: Venue;
+  venue: { name: string; address: string; neighborhood: string };
+  /** Seattle wall-clock time, "YYYY-MM-DDTHH:MM". Format it with utils/dates, never `new Date`. */
   startTime: string;
   endTime: string;
+  /** No start time is known. endTime is then midnight after the last day. */
+  allDay: boolean;
   category: EventCategory;
-  price: number;
+  /** null when the source does not say. */
+  price: number | null;
+  /** 0 means no limit was given. */
   capacity: number;
-  ticketsSold: number;
-  fomoScore: number;
+  going: number;
   imageUrl: string;
-  videoUrl?: string;
   tags: string[];
-  attendees: number;
-  friendsGoing: number;
+  source: 'member' | 'city' | 'sample';
+  url?: string;
+  isPublished: boolean;
 }
 
-export interface Venue {
-  id: string;
-  name: string;
-  address: string;
-  neighborhood: string;
-  location: {
-    lat: number;
-    lng: number;
-  };
-}
-
-export type EventCategory =
-  | 'music'
-  | 'food-drink'
-  | 'arts-culture'
-  | 'sports-fitness'
-  | 'networking'
-  | 'learning'
-  | 'nightlife'
-  | 'community';
-
-export interface User {
-  id: string;
+export interface AppUser {
+  id: number;
   name: string;
   email: string;
-  profilePhoto?: string;
   neighborhood: string;
-  bio?: string;
+  bio: string;
+  membership_tier: 'free' | 'premium' | 'premium-plus';
+  events_attended: number;
   interests: EventCategory[];
-  membershipTier: 'free' | 'premium' | 'premium-plus';
-  eventsAttended: number;
 }
 
 export interface RSVP {
-  id: string;
-  userId: string;
   eventId: string;
-  status: 'confirmed' | 'cancelled' | 'waitlist';
-  ticketCount: number;
-  totalPaid: number;
-  createdAt: string;
+  spots: number;
+  dueAtDoor: number;
+  event: Event;
 }
 
 export interface Notification {
-  id: string;
-  userId: string;
-  type: 'rsvp_confirmed' | 'event_reminder' | 'fomo_alert' | 'promo';
+  id: number;
+  type: 'rsvp_confirmed' | 'event_reminder' | 'event_changed' | 'event_cancelled';
   title: string;
   message: string;
   eventId?: string;
@@ -73,20 +54,26 @@ export interface Notification {
   createdAt: string;
 }
 
-export interface FOMOIndexBreakdown {
-  fillRate: number;
-  timePressure: number;
-  socialProof: number;
-  friendFactor: number;
-  total: number;
+export interface OrganizerStats {
+  totalEvents: number;
+  upcomingEvents: number;
+  totalGoing: number;
+  expectedAtDoor: number;
 }
 
-export interface Filters {
-  categories: EventCategory[];
-  dateRange: 'today' | 'week' | 'month' | 'custom' | 'all';
-  priceRange: [number, number];
-  neighborhoods: string[];
-  fomoThreshold: number;
-  sortBy: 'fomo' | 'date' | 'price-asc' | 'price-desc';
-  freeOnly: boolean;
+export interface EventForm {
+  title: string;
+  description: string;
+  venueName: string;
+  venueAddress: string;
+  venueNeighborhood: string;
+  startTime: string;
+  endTime: string;
+  category: EventCategory;
+  price: number;
+  capacity: number;
+  imageUrl: string;
+  tags: string[];
 }
+
+export interface Plan { id: string; name: string; price: number }
