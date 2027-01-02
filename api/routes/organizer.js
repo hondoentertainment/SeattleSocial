@@ -3,6 +3,7 @@ const { randomUUID } = require('crypto');
 const { requireAuth } = require('../middleware/auth');
 const { readEventInput } = require('../lib/eventInput');
 const { toEvent, removeEvent, notifyGoing } = require('../lib/eventStore');
+const { fillFromWaitlist } = require('../lib/waitlist');
 const { seattleNow, formatDay } = require('../lib/dates');
 
 const router = express.Router();
@@ -65,6 +66,7 @@ router.put('/events/:id', (req, res) => {
       notifyGoing(db, before.id, 'event_changed', `${event.title} has changed`,
         `Now ${formatDay(event.start_time)} at ${event.venue_name}. Open the event for the details.`);
     }
+    fillFromWaitlist(db, before.id); // a bigger capacity can let people in
   })();
   res.json({ event: toEvent(getRow(db, before.id)) });
 });
@@ -78,6 +80,33 @@ router.put('/events/:id/published', (req, res) => {
   }
   db.prepare('UPDATE events SET is_published = ? WHERE id = ?').run(req.body.isPublished ? 1 : 0, req.event.id);
   res.json({ event: toEvent(getRow(db, req.event.id)) });
+});
+
+/** Who is coming, by name only. Email addresses stay private. */
+function getGuests(db, eventId) {
+  const waiting = db.prepare('SELECT u.name, w.spots FROM waitlist w JOIN users u ON u.id = w.user_id WHERE w.event_id = ? ORDER BY w.id').all(eventId);
+  const guests = db.prepare(`
+    SELECT r.id, u.name, r.ticket_count AS spots, r.arrived FROM rsvps r JOIN users u ON u.id = r.user_id
+    WHERE r.event_id = ? ORDER BY u.name COLLATE NOCASE, r.id
+  `).all(eventId);
+  return { guests, waiting };
+}
+
+router.get('/events/:id/guests', (req, res) => {
+  const { db } = req.app.locals;
+  res.json({ event: toEvent(req.event), ...getGuests(db, req.event.id) });
+});
+
+router.put('/events/:id/guests/:rsvpId', (req, res) => {
+  const { db } = req.app.locals;
+  const { arrived } = req.body;
+  const rsvp = db.prepare('SELECT * FROM rsvps WHERE id = ? AND event_id = ?').get(req.params.rsvpId, req.event.id);
+  if (!rsvp) return res.status(404).json({ error: 'That guest is no longer on the list' });
+  if (!Number.isInteger(arrived) || arrived < 0 || arrived > rsvp.ticket_count) {
+    return res.status(400).json({ error: `Choose between 0 and ${rsvp.ticket_count}` });
+  }
+  db.prepare('UPDATE rsvps SET arrived = ? WHERE id = ?').run(arrived, rsvp.id);
+  res.json({ event: toEvent(req.event), ...getGuests(db, req.event.id) });
 });
 
 router.delete('/events/:id', (req, res) => {

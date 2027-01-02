@@ -1,4 +1,4 @@
-import type { AppUser, Event, EventForm, Notification, OrganizerStats, Plan, RSVP } from '../types';
+import type { AppUser, Event, EventForm, GuestList, Notification, OrganizerStats, Plan, RSVP, Wait } from '../types';
 
 const TOKEN_KEY = 'ss_token';
 
@@ -44,9 +44,14 @@ export const api = {
   events: () => request<{ events: Event[] }>('GET', '/events'),
   event: (id: string) => request<{ event: Event }>('GET', `/events/${at(id)}`),
 
-  rsvps: () => request<{ rsvps: RSVP[] }>('GET', '/rsvps'),
+  rsvps: () => request<{ rsvps: RSVP[]; waits: Wait[] }>('GET', '/rsvps'),
   join: (eventId: string, spots: number) => request<{ rsvp: RSVP }>('POST', '/rsvps', { eventId, spots }),
   leave: (eventId: string) => request('DELETE', `/rsvps/${at(eventId)}`),
+
+  wait: (eventId: string, spots: number) => request<{ waits: Wait[] }>('PUT', `/rsvps/waitlist/${at(eventId)}`, { spots }),
+  stopWaiting: (eventId: string) => request<{ waits: Wait[] }>('DELETE', `/rsvps/waitlist/${at(eventId)}`),
+  calendar: () => request<{ path: string }>('GET', '/users/calendar'),
+  resetCalendar: () => request<{ path: string }>('POST', '/users/calendar/reset'),
 
   saved: () => request<{ events: Event[] }>('GET', '/users/saved'),
   save: (eventId: string) => request('PUT', `/users/saved/${at(eventId)}`),
@@ -60,6 +65,8 @@ export const api = {
     create: (body: EventForm) => request<{ event: Event }>('POST', '/organizer/events', body),
     update: (id: string, body: EventForm) => request<{ event: Event }>('PUT', `/organizer/events/${at(id)}`, body),
     publish: (id: string, isPublished: boolean) => request<{ event: Event }>('PUT', `/organizer/events/${at(id)}/published`, { isPublished }),
+    guests: (id: string) => request<GuestList>('GET', `/organizer/events/${at(id)}/guests`),
+    arrive: (id: string, guestId: number, arrived: number) => request<GuestList>('PUT', `/organizer/events/${at(id)}/guests/${guestId}`, { arrived }),
     remove: (id: string) => request('DELETE', `/organizer/events/${at(id)}`),
   },
 

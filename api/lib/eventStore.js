@@ -47,11 +47,13 @@ function upsert(db, event, source) {
   });
 }
 
+/** Tells everyone who is going or waiting. */
 function notifyGoing(db, eventId, type, title, message, { keepLink = true } = {}) {
   db.prepare(`
     INSERT INTO notifications (user_id, type, title, message, event_id)
-    SELECT user_id, ?, ?, ?, ? FROM rsvps WHERE event_id = ?
-  `).run(type, title, message, keepLink ? eventId : null, eventId);
+    SELECT user_id, @type, @title, @message, @link FROM rsvps WHERE event_id = @eventId
+    UNION SELECT user_id, @type, @title, @message, @link FROM waitlist WHERE event_id = @eventId
+  `).run({ type, title, message, link: keepLink ? eventId : null, eventId });
 }
 
 /** Deletes an event with everything that points at it, telling the people who were going. */
@@ -62,6 +64,7 @@ function removeEvent(db, event, reason) {
     }
     db.prepare('UPDATE notifications SET event_id = NULL WHERE event_id = ?').run(event.id);
     db.prepare('DELETE FROM rsvps WHERE event_id = ?').run(event.id);
+    db.prepare('DELETE FROM waitlist WHERE event_id = ?').run(event.id);
     db.prepare('DELETE FROM saved_events WHERE event_id = ?').run(event.id);
     db.prepare('DELETE FROM events WHERE id = ?').run(event.id);
   })();

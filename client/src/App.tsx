@@ -5,6 +5,7 @@ import { Empty } from './components/ui';
 import { AppProvider } from './context/AppContext';
 import CalendarPage from './pages/CalendarPage';
 import EventDetailPage from './pages/EventDetailPage';
+import GuestListPage from './pages/GuestListPage';
 import HomePage from './pages/HomePage';
 import NotificationsPage from './pages/NotificationsPage';
 import OrganizerDashboard from './pages/OrganizerDashboard';
@@ -40,6 +41,7 @@ export default function App() {
               <Route path="/notifications" element={<NotificationsPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/organizer" element={<OrganizerDashboard />} />
+              <Route path="/organizer/:id/guests" element={<GuestListPage />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </div>

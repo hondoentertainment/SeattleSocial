@@ -74,6 +74,17 @@ function createTables(db) {
       UNIQUE(user_id, event_id)
     );
 
+    CREATE TABLE IF NOT EXISTS waitlist (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      event_id TEXT NOT NULL,
+      spots INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id),
+      FOREIGN KEY (event_id) REFERENCES events(id),
+      UNIQUE(user_id, event_id)
+    );
+
     CREATE TABLE IF NOT EXISTS saved_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -111,8 +122,11 @@ function createTables(db) {
 
 /** Brings a database from the first version up to date. Accounts and members' own events are kept. */
 function upgrade(db) {
-  const columns = db.prepare('PRAGMA table_info(events)').all().map(c => c.name);
-  if (columns.includes('source')) return;
+  const has = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column);
+  if (!has('rsvps', 'arrived')) db.exec('ALTER TABLE rsvps ADD COLUMN arrived INTEGER NOT NULL DEFAULT 0');
+  if (!has('users', 'calendar_key')) db.exec("ALTER TABLE users ADD COLUMN calendar_key TEXT");
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_calendar_key ON users (calendar_key)');
+  if (has('events', 'source')) return;
   db.transaction(() => {
     db.exec(`
       ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'member';

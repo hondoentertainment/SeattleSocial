@@ -132,6 +132,59 @@ test('an organizer lists an event, a guest joins, and calling it off tells the g
   await expect(guest.getByText(/Magnuson Park/)).toBeVisible();
 });
 
+test('a full event has a waitlist, and the host checks people in at the door', async ({ page, browser }) => {
+  const title = `Supper ${unique()}`;
+  await page.goto('/');
+  await signUp(page, 'Hana');
+  await nav(page, 'List an event');
+  await page.getByRole('button', { name: 'New event' }).click();
+  await page.getByLabel('Title').fill(title);
+  await page.getByLabel('Description').fill('Two seats only.');
+  await page.getByLabel(/^Starts/).fill('2099-06-06T18:00');
+  await page.getByLabel('Ends').fill('2099-06-06T21:00');
+  await page.getByLabel('Venue').fill('My kitchen');
+  await page.getByLabel(/^Capacity/).fill('2');
+  await page.getByRole('button', { name: 'Publish event' }).click();
+  await expect(page.getByText('0 of 2 going')).toBeVisible();
+
+  const visitor = async (name: string) => {
+    const p = await (await browser.newContext()).newPage();
+    await p.goto('/');
+    await signUp(p, name);
+    await p.getByLabel('Search events').fill(title);
+    await p.getByRole('link', { name: new RegExp(title) }).click();
+    return p;
+  };
+  const gus = await visitor('Gus');
+  await gus.getByLabel('Spots').selectOption('2');
+  await gus.getByRole('button', { name: "I'm going" }).click();
+  await expect(gus.getByText("You're going with 2 spots.")).toBeVisible();
+
+  const wren = await visitor('Wren');
+  await wren.getByLabel('Spots').selectOption('2');
+  await wren.getByRole('button', { name: 'Join the waitlist' }).click();
+  await expect(wren.getByText("You're number 1 in line for 2 spots.")).toBeVisible();
+
+  await gus.getByRole('button', { name: "Can't make it" }).click();
+  await expect(gus.getByText('0 of 2 spots left')).toBeVisible();
+  await wren.reload();
+  await expect(wren.getByText("You're going with 2 spots.")).toBeVisible();
+
+  await page.getByRole('link', { name: `Guest list for ${title}` }).click();
+  await expect(page.getByRole('status')).toHaveText('0 of 2 here');
+  await page.getByRole('button', { name: 'Check in 1 with Wren' }).click();
+  await expect(page.getByRole('status')).toHaveText('1 of 2 here');
+  await page.getByRole('button', { name: 'One more with Wren' }).click();
+  await expect(page.getByRole('status')).toHaveText('2 of 2 here');
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  await nav(wren, 'My events');
+  await wren.getByRole('button', { name: 'Get my calendar address' }).click();
+  const address = await wren.getByLabel('Your calendar address').inputValue();
+  expect(await (await wren.request.get(address)).text()).toContain(title);
+  expect((await new AxeBuilder({ page: wren }).analyze()).violations).toEqual([]);
+});
+
 test('profile edits stick', async ({ page }) => {
   await page.goto('/');
   await signUp(page, 'Pat');

@@ -36,6 +36,7 @@ function createApp({ db = openDb(), env = process.env, fetchImpl, siteDir = SITE
   app.use('/api/events', require('./routes/events'));
   app.use('/api/rsvps', require('./routes/rsvps'));
   app.use('/api/users', require('./routes/users'));
+  app.use('/api/calendar', require('./routes/calendar'));
   app.use('/api/organizer', require('./routes/organizer'));
   app.use('/api/payments', require('./routes/payments'));
   app.get('/api/health', (_req, res) => {

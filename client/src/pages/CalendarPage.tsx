@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarPlus } from 'lucide-react';
+import CalendarFeed from '../components/CalendarFeed';
 import EventCard from '../components/EventCard';
 import EventImage from '../components/EventImage';
 import { Empty, ErrorNote } from '../components/ui';
@@ -9,12 +10,14 @@ import { useApp } from '../context/AppContext';
 import type { RSVP } from '../types';
 import { errorText } from '../utils/api';
 import { downloadIcs } from '../utils/calendar';
-import { formatWhen, seattleNow } from '../utils/dates';
+import { formatDay, formatWhen, seattleNow } from '../utils/dates';
 
 export default function CalendarPage() {
-  const { user, events, rsvps, savedIds, leave, refreshEvents } = useApp();
+  const { user, events, rsvps, waits, savedIds, leave, refreshEvents, refreshPlans } = useApp();
   const [error, setError] = useState('');
   useEffect(() => { void refreshEvents(); }, [refreshEvents]);
+
+  useEffect(() => { if (user) void refreshPlans().catch(() => {}); }, [user, refreshPlans]);
 
   const now = seattleNow();
   const upcoming = rsvps.filter(r => r.event.endTime > now).sort((a, b) => a.event.startTime.localeCompare(b.event.startTime));
@@ -36,10 +39,18 @@ export default function CalendarPage() {
         )}
       </div>
       <ErrorNote>{error}</ErrorNote>
-      {rsvps.length === 0 && saved.length === 0 && (
+      {rsvps.length === 0 && waits.length === 0 && saved.length === 0 && (
         <Empty icon="🎟️" title="Nothing here yet"><p>Events you save or say you're going to show up here.</p><Link to="/" className="btn-primary inline-block">Find an event</Link></Empty>
       )}
       {upcoming.length > 0 && <Section title="Going">{upcoming.map(r => <Row key={r.eventId} rsvp={r} onCancel={() => void cancel(r)} />)}</Section>}
+      {waits.length > 0 && (
+        <Section title="Waiting for a spot">{waits.map(w => (
+          <li key={w.eventId} className="bg-white rounded-xl shadow-md p-4">
+            <Link to={`/events/${w.eventId}`} className="font-bold text-gray-900 hover:text-primary-700">{w.title}</Link>
+            <p className="text-sm text-gray-600">{formatDay(w.startTime)}. You're number {w.place} in line{w.spots > 1 && ` for ${w.spots} spots`}.</p>
+          </li>
+        ))}</Section>
+      )}
       {saved.length > 0 && (
         <section>
           <h2 className="text-xl font-bold text-gray-900 mb-1">Saved</h2>
@@ -47,6 +58,7 @@ export default function CalendarPage() {
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">{saved.map(e => <EventCard key={e.id} event={e} />)}</div>
         </section>
       )}
+      {user && <CalendarFeed />}
       {past.length > 0 && <Section title="Past">{past.map(r => <Row key={r.eventId} rsvp={r} />)}</Section>}
     </main>
   );

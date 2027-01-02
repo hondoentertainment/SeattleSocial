@@ -120,7 +120,8 @@ function Dashboard() {
                     <Link to={`/events/${e.id}`} className="font-semibold text-gray-900 hover:text-primary-700">{e.title}</Link>
                     <p className="text-sm text-gray-600">{formatWhen(e)}</p>
                   </div>
-                  <p className="text-sm text-gray-700">{e.going}{e.capacity > 0 && ` of ${e.capacity}`} going</p>
+                  <div className="text-sm text-gray-700"><p>{e.going}{e.capacity > 0 && ` of ${e.capacity}`} going</p>
+                    <Link to={`/organizer/${e.id}/guests`} aria-label={`Guest list for ${e.title}`} className="inline-block py-1 font-medium text-primary-700 hover:underline">Guest list</Link></div>
                   <span className={`px-2 py-1 rounded-full text-xs font-semibold ${e.endTime <= now || !e.isPublished ? 'bg-gray-200 text-gray-800' : 'bg-green-100 text-green-900'}`}>
                     {e.endTime <= now ? 'Ended' : e.isPublished ? 'Published' : 'Hidden'}
                   </span>

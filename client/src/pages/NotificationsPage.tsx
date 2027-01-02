@@ -6,7 +6,7 @@ import { Empty } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { timeAgo } from '../utils/dates';
 
-const ICONS = { rsvp_confirmed: CalendarCheck, event_reminder: Bell, event_changed: CalendarClock, event_cancelled: CalendarX };
+const ICONS = { rsvp_confirmed: CalendarCheck, waitlist_in: CalendarCheck, event_reminder: Bell, event_changed: CalendarClock, event_cancelled: CalendarX };
 
 function Notifications() {
   const { notifications, unreadCount, refreshNotifications, markNotificationsRead } = useApp();

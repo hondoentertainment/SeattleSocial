@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, ApiError, errorText, getToken, setToken } from '../utils/api';
-import type { AppUser, Event, Notification, RSVP } from '../types';
+import type { AppUser, Event, Notification, RSVP, Wait } from '../types';
 
 const SAVED_KEY = 'ss_saved';
 
@@ -22,6 +22,7 @@ function useAppState() {
   const [eventsState, setEventsState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [eventsError, setEventsError] = useState('');
   const [rsvps, setRsvps] = useState<RSVP[]>([]);
+  const [waits, setWaits] = useState<Wait[]>([]);
   const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set(readLocalSaved()));
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -40,6 +41,7 @@ function useAppState() {
     setToken(null);
     setUser(null);
     setRsvps([]);
+    setWaits([]);
     setNotifications([]);
     setSavedIds(new Set());
   }, []);
@@ -53,6 +55,7 @@ function useAppState() {
       known ? { user: known } : api.me(), api.rsvps(), api.saved(), api.notifications(),
     ]);
     setRsvps(mine.rsvps);
+    setWaits(mine.waits);
     setSavedIds(new Set(saved.events.map(e => e.id)));
     setNotifications(notes.notifications);
     setUser(me.user);
@@ -74,23 +77,29 @@ function useAppState() {
     await loadAccount(session.user);
   }, [loadAccount]);
 
+  /** Someone can get off the waitlist at any time, so pages that show plans ask again. */
+  const refreshPlans = useCallback(() => api.rsvps().then(mine => { setRsvps(mine.rsvps); setWaits(mine.waits); }), []);
+
   const changeGoing = (eventId: string, by: number) =>
     setEvents(all => all.map(e => (e.id === eventId ? { ...e, going: Math.max(0, e.going + by) } : e)));
 
   const join = useCallback(async (eventId: string, spots: number) => {
     const { rsvp } = await api.join(eventId, spots);
     setRsvps(all => [...all, rsvp]);
+    setWaits(all => all.filter(w => w.eventId !== eventId));
     changeGoing(eventId, spots);
     void refreshNotifications().catch(() => {});
     return rsvp;
   }, [refreshNotifications]);
 
+  const wait = useCallback(async (eventId: string, spots: number) => setWaits((await api.wait(eventId, spots)).waits), []);
+  const stopWaiting = useCallback(async (eventId: string) => setWaits((await api.stopWaiting(eventId)).waits), []);
+
   const leave = useCallback(async (eventId: string) => {
     await api.leave(eventId);
-    const spots = rsvps.find(r => r.eventId === eventId)?.spots ?? 0;
     setRsvps(all => all.filter(r => r.eventId !== eventId));
-    changeGoing(eventId, -spots);
-  }, [rsvps]);
+    await refreshEvents(); // someone waiting may already have the spot
+  }, [refreshEvents]);
 
   const toggleSaved = useCallback(async (eventId: string) => {
     const next = new Set(savedIds);
@@ -107,9 +116,9 @@ function useAppState() {
   }, []);
 
   return {
-    user, setUser, isAuthLoading, events, eventsState, eventsError, rsvps, savedIds, notifications, searchQuery,
+    user, setUser, isAuthLoading, events, eventsState, eventsError, rsvps, waits, savedIds, notifications, searchQuery,
     unreadCount: notifications.filter(n => !n.isRead).length,
-    setSearchQuery, refreshEvents, refreshNotifications, login, logout, join, leave, toggleSaved, markNotificationsRead,
+    setSearchQuery, refreshEvents, refreshNotifications, login, logout, join, leave, wait, stopWaiting, refreshPlans, toggleSaved, markNotificationsRead,
   };
 }
 
