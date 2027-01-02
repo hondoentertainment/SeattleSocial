@@ -44,9 +44,26 @@ export interface RSVP {
   event: Event;
 }
 
+/** A place in line for a full event. */
+export interface Wait {
+  eventId: string;
+  title: string;
+  startTime: string;
+  spots: number;
+  place: number;
+}
+
+export interface Guest { id: number; name: string; spots: number; arrived: number }
+
+export interface GuestList {
+  event: Event;
+  guests: Guest[];
+  waiting: { name: string; spots: number }[];
+}
+
 export interface Notification {
   id: number;
-  type: 'rsvp_confirmed' | 'event_reminder' | 'event_changed' | 'event_cancelled';
+  type: 'rsvp_confirmed' | 'waitlist_in' | 'event_reminder' | 'event_changed' | 'event_cancelled';
   title: string;
   message: string;
   eventId?: string;

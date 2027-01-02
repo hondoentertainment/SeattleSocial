@@ -29,6 +29,13 @@ function addMinutes(local, minutes) {
   return new Date(Date.parse(`${local}:00Z`) + minutes * 60000).toISOString().slice(0, 16);
 }
 
+/** The moment a Seattle clock time happens. */
+function seattleToUtc(local) {
+  const wall = Date.parse(`${local}:00Z`);
+  // Seattle is 7 or 8 hours behind. A time skipped when clocks go forward matches neither and uses 8.
+  return [7, 8].map(hours => new Date(wall + hours * 3600000)).find(date => seattleNow(date) === local) || new Date(wall + 8 * 3600000);
+}
+
 const addDays = (local, days) => addMinutes(local, days * 1440);
 
 function formatDay(local) {
@@ -37,4 +44,4 @@ function formatDay(local) {
   });
 }
 
-module.exports = { seattleNow, parseLocal, addMinutes, addDays, formatDay };
+module.exports = { seattleNow, seattleToUtc, parseLocal, addMinutes, addDays, formatDay };

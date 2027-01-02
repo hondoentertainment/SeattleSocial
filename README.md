@@ -19,6 +19,9 @@ Open http://localhost:3001. The script installs, builds and starts everything. N
 - **Going**: say you're coming, for up to 10 spots, with a live count and a capacity limit. Events with a price are paid to the organizer. The site charges nothing.
 - **My events**: what you're going to, what you saved, and calendar files for both Apple and Google.
 - **List an event**: publish, edit, hide or delete your own events and see how many people are coming. Changes and cancellations show up in guests' notifications.
+- **Waitlist**: when an event is full, people line up. A spot that opens goes at once to the first person waiting who fits, and they're told on the Notifications page.
+- **Guest list**: hosts see names (never emails) and check people in at the door, including groups that arrive in parts.
+- **Calendar address**: a private link Apple, Google and Outlook calendars can follow, so new plans, changes and cancellations show up by themselves. It works once the site is online, and members can replace it at any time.
 - **FOMO score**: 0 to 100, from how full an event is (up to 75) and how soon it starts (up to 25). It appears only when someone has signed up and the event has a capacity.
 
 ## Where events come from

@@ -1,4 +1,5 @@
 const express = require('express');
+const { randomBytes } = require('crypto');
 const { requireAuth } = require('../middleware/auth');
 const { toEvent } = require('../lib/eventStore');
 const { publicUser } = require('../lib/users');
@@ -57,6 +58,22 @@ router.get('/notifications', (req, res) => {
 router.post('/notifications/read', (req, res) => {
   req.app.locals.db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(req.user.id);
   res.json({ read: true });
+});
+
+const newKey = (db, userId) => {
+  const key = randomBytes(24).toString('base64url');
+  db.prepare('UPDATE users SET calendar_key = ? WHERE id = ?').run(key, userId);
+  return key;
+};
+
+router.get('/calendar', (req, res) => {
+  const key = req.user.calendar_key || newKey(req.app.locals.db, req.user.id);
+  res.json({ path: `/api/calendar/${key}.ics` });
+});
+
+/** Replaces the address, so anyone holding the old one loses access. */
+router.post('/calendar/reset', (req, res) => {
+  res.json({ path: `/api/calendar/${newKey(req.app.locals.db, req.user.id)}.ics` });
 });
 
 router.put('/profile', (req, res) => {

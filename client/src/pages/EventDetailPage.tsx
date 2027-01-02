@@ -42,16 +42,19 @@ export default function EventDetailPage() {
 }
 
 function EventDetail({ event }: { event: Event }) {
-  const { user, rsvps, savedIds, join, leave, toggleSaved } = useApp();
+  const { user, rsvps, waits, savedIds, join, leave, wait, stopWaiting, refreshPlans, toggleSaved } = useApp();
   const [showAuth, setShowAuth] = useState(false);
   const [spots, setSpots] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
 
+  useEffect(() => { if (user) void refreshPlans().catch(() => {}); }, [user, refreshPlans]);
+
   const now = seattleNow();
   const over = event.endTime <= now;
   const rsvp = rsvps.find(r => r.eventId === event.id);
+  const waiting = waits.find(w => w.eventId === event.id);
   const isSaved = savedIds.has(event.id);
   const left = spotsLeft(event);
   const fomo = over ? null : getFomo(event, now);
@@ -148,7 +151,24 @@ function EventDetail({ event }: { event: Event }) {
                 <p className="font-semibold text-green-800">You're going{rsvp.spots > 1 && ` with ${rsvp.spots} spots`}.{rsvp.dueAtDoor > 0 && ` Bring $${rsvp.dueAtDoor} for the organizer.`}</p>
                 <button disabled={busy} onClick={() => void run(() => leave(event.id), "You're off the list.")} className="w-full btn-secondary">Can't make it</button>
               </div>
-            ) : left === 0 ? <p className="font-semibold text-gray-700">This event is full.</p>
+            ) : left === 0 ? (
+              <div className="space-y-3">
+                <p className="font-semibold text-gray-900">{waiting ? `You're number ${waiting.place} in line${waiting.spots > 1 ? ` for ${waiting.spots} spots` : ''}.` : 'This event is full.'}</p>
+                {event.startTime > now && (waiting ? (
+                  <>
+                    <p className="text-sm text-gray-600">If a spot opens you're signed up straight away, and it shows in your notifications. There's no email, so check back here.</p>
+                    <button disabled={busy} onClick={() => void run(() => stopWaiting(event.id), "You're out of the line.")} className="w-full btn-secondary">Stop waiting</button>
+                  </>
+                ) : (
+                  <div className="flex gap-3">
+                    <select aria-label="Spots" value={Math.min(spots, event.capacity)} onChange={e => setSpots(Number(e.target.value))} className="input !w-20">
+                      {Array.from({ length: Math.min(10, event.capacity) }, (_, i) => <option key={i + 1}>{i + 1}</option>)}
+                    </select>
+                    <button disabled={busy} className="flex-1 btn-primary" onClick={() => (user ? void run(() => wait(event.id, Math.min(spots, event.capacity)), "You're on the waitlist.") : setShowAuth(true))}>Join the waitlist</button>
+                  </div>
+                ))}
+              </div>
+            )
             : event.isPublished && (
               <div className="flex gap-3">
                 <select aria-label="Spots" value={Math.min(spots, mostSpots)} onChange={e => setSpots(Number(e.target.value))} className="input !w-20">
@@ -160,6 +180,7 @@ function EventDetail({ event }: { event: Event }) {
                 </button>
               </div>
             )}
+          {event.source === 'member' && !over && <p className="text-sm text-gray-600">The host sees the name on your profile, not your email.</p>}
 
           <div className="grid grid-cols-2 gap-3">
             <button disabled={busy} aria-pressed={isSaved} onClick={() => void run(() => toggleSaved(event.id), isSaved ? 'Removed from saved.' : 'Saved to My events.')} className="btn-small">
